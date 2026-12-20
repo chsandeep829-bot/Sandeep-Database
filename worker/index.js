@@ -45,26 +45,26 @@ export class SandeepDatabase extends DurableObject {
     });
   }
 
-  listValues() {
+  async listValues() {
     return this.ctx.storage.sql.exec("SELECT key, value FROM sdb_kv ORDER BY key").toArray();
   }
-  getValue(key) {
+  async getValue(key) {
     return this.ctx.storage.sql.exec("SELECT key, value FROM sdb_kv WHERE key = ?", key).toArray()[0] ?? null;
   }
-  putValue(key, value) {
+  async putValue(key, value) {
     this.ctx.storage.sql.exec(
       "INSERT INTO sdb_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       key, value,
     );
   }
-  deleteValue(key) {
+  async deleteValue(key) {
     const result = this.ctx.storage.sql.exec("DELETE FROM sdb_kv WHERE key = ?", key);
     return result.rowsWritten > 0;
   }
-  listTables() {
+  async listTables() {
     return this.ctx.storage.sql.exec("SELECT name FROM sdb_tables ORDER BY name").toArray().map((row) => row.name);
   }
-  createTable(name, columns) {
+  async createTable(name, columns) {
     if (!Array.isArray(columns) || columns.length === 0 ||
         columns.some((c) => typeof c !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(c)) ||
         new Set(columns).size !== columns.length) {
@@ -76,7 +76,7 @@ export class SandeepDatabase extends DurableObject {
     this.ctx.storage.sql.exec("INSERT INTO sdb_tables (name, columns_json, next_id) VALUES (?, ?, 1)", name, JSON.stringify(columns));
     return { name, created: true };
   }
-  getTable(name) {
+  async getTable(name) {
     const table = this.ctx.storage.sql.exec(
       "SELECT name, columns_json, next_id FROM sdb_tables WHERE name = ?", name,
     ).toArray()[0];
@@ -84,14 +84,14 @@ export class SandeepDatabase extends DurableObject {
     const rows = this.listRows(name);
     return { columns: JSON.parse(table.columns_json), rows: Object.fromEntries(rows.map((r) => [r._id, Object.fromEntries(Object.entries(r).filter(([k]) => k !== "_id"))])), next_id: table.next_id };
   }
-  listRows(name) {
+  async listRows(name) {
     const exists = this.ctx.storage.sql.exec("SELECT name FROM sdb_tables WHERE name = ?", name).toArray().length;
     if (!exists) return null;
     return this.ctx.storage.sql.exec(
       "SELECT row_id, data_json FROM sdb_rows WHERE table_name = ? ORDER BY row_id", name,
     ).toArray().map((row) => ({ ...JSON.parse(row.data_json), _id: row.row_id }));
   }
-  insertRow(name, row) {
+  async insertRow(name, row) {
     const table = this.ctx.storage.sql.exec(
       "SELECT columns_json, next_id FROM sdb_tables WHERE name = ?", name,
     ).toArray()[0];
@@ -105,7 +105,7 @@ export class SandeepDatabase extends DurableObject {
     this.ctx.storage.sql.exec("UPDATE sdb_tables SET next_id = ? WHERE name = ?", id + 1, name);
     return { id, table: name };
   }
-  updateRow(name, id, changes) {
+  async updateRow(name, id, changes) {
     const table = this.ctx.storage.sql.exec("SELECT columns_json FROM sdb_tables WHERE name = ?", name).toArray()[0];
     if (!table) throw new Error(`Unknown table: ${name}`);
     if (!changes || typeof changes !== "object" || Array.isArray(changes)) throw new Error("Update data must be a JSON object");
@@ -121,13 +121,13 @@ export class SandeepDatabase extends DurableObject {
     );
     return true;
   }
-  deleteRow(name, id) {
+  async deleteRow(name, id) {
     const result = this.ctx.storage.sql.exec(
       "DELETE FROM sdb_rows WHERE table_name = ? AND row_id = ?", name, id,
     );
     return result.rowsWritten > 0;
   }
-  execute(statement) {
+  async execute(statement) {
     if (typeof statement !== "string" || statement.length > 10000) throw new Error("Query statement must be a string of at most 10,000 characters");
     const q = statement.trim().replace(/;\s*$/, "").trim();
     let match = q.match(/^SELECT\s+\*\s+FROM\s+([A-Za-z_][A-Za-z0-9_-]{0,62})$/i);
