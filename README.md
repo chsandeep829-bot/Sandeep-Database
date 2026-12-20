@@ -68,6 +68,10 @@ The Rust engine must run in a persistent container or server; a Worker alone can
 ## Important limitations
 This remains an early single-process prototype, not production-ready. The HTTP API currently exposes key/value operations only. SDBQL is a limited subset, with no filtering, joins, ordering, transactions, B+ tree indexes, multi-process locking, encryption, or automatic crash repair. The API uses a bearer token supplied through `SDB_API_TOKEN`; keep it private and use HTTPS. Checksums detect accidental data changes, not deliberate rewriting by an attacker. Back up data files while the storage format is evolving.
 
+## Sandeep Storage integration
+
+The storage integration is being designed to use Sandeep Database itself for bucket and object metadata. It does not use Cloudflare D1 or another external database. The planned payload adapter is separate from metadata storage (initially Telegram Bot API), while the authenticated Rust/Axum service remains the API host because it must access the persistent database file. See [`docs/STORAGE_INTEGRATION.md`](docs/STORAGE_INTEGRATION.md) for the architecture, metadata tables, planned routes, and implementation status. The storage endpoints and payload adapter are not yet implemented.
+
 ## Roadmap
 1. Snapshot compaction and safe recovery from interrupted writes
 2. Expand SDBQL with typed expressions, filtering, ordering, and constraints
