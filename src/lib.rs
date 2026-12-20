@@ -58,6 +58,42 @@ impl Database {
         Ok(db)
     }
 
+    /// Copy the fully flushed database log to a separate backup file.
+    pub fn backup_to(&self, destination: impl AsRef<Path>) -> Result<(), DbError> {
+        let destination = destination.as_ref();
+        if destination == self.path {
+            return Err(DbError::Invalid("Backup destination must differ from the active database path".into()));
+        }
+        if let Some(parent) = destination.parent() {
+            if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; }
+        }
+        std::fs::copy(&self.path, destination)?;
+        File::open(destination)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Validate a backup and restore it to the requested database path.
+    /// The validated copy is staged beside the destination before replacement.
+    pub fn restore_from(backup: impl AsRef<Path>, destination: impl AsRef<Path>) -> Result<(), DbError> {
+        let backup = backup.as_ref();
+        let destination = destination.as_ref();
+        if backup == destination {
+            return Err(DbError::Invalid("Backup source and database destination must differ".into()));
+        }
+        // Refuse to overwrite a database with an invalid backup.
+        let _validated = Database::open(backup)?;
+        if let Some(parent) = destination.parent() {
+            if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; }
+        }
+        let temp = destination.with_extension("sdb-restore-tmp");
+        std::fs::copy(backup, &temp)?;
+        File::open(&temp)?.sync_all()?;
+        // Validate the staged bytes as well before replacing the destination.
+        let _staged = Database::open(&temp)?;
+        std::fs::rename(&temp, destination)?;
+        Ok(())
+    }
+
     fn apply(&mut self, record: Record) {
         match record {
             Record::Set { key, value } => { self.data.insert(key, value); }
@@ -254,6 +290,36 @@ mod tests {
         let path = dir.path().join("blank.sdb");
         std::fs::write(&path, "\n").unwrap();
         assert!(Database::open(&path).is_err());
+    }
+
+    #[test]
+    fn backup_and_restore_preserve_database_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.sdb");
+        let backup = dir.path().join("backup.sdb");
+        let restored = dir.path().join("restored.sdb");
+        {
+            let mut db = Database::open(&original).unwrap();
+            db.set("owner", "Sandeep").unwrap();
+            db.create_table("users", vec!["name".into()]).unwrap();
+            db.insert("users", serde_json::json!({"name":"Sandeep"})).unwrap();
+            db.backup_to(&backup).unwrap();
+        }
+        Database::restore_from(&backup, &restored).unwrap();
+        let db = Database::open(&restored).unwrap();
+        assert_eq!(db.get("owner"), Some("Sandeep"));
+        assert_eq!(db.table("users").unwrap().rows[&1]["name"], "Sandeep");
+    }
+
+    #[test]
+    fn restore_rejects_corrupt_backup_without_overwriting_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("bad.sdb");
+        let destination = dir.path().join("live.sdb");
+        std::fs::write(&backup, "not-json\\n").unwrap();
+        std::fs::write(&destination, "").unwrap();
+        assert!(Database::restore_from(&backup, &destination).is_err());
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "");
     }
 
 }
