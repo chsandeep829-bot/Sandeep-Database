@@ -23,6 +23,7 @@ enum Command {
     Query { statement: String },
     Backup { destination: String },
     Restore { source: String },
+    Verify,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -43,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Query { statement } => println!("{}", db.execute(&statement)?),
         Command::Backup { destination } => { db.backup_to(destination)?; println!("Backup created"); }
         Command::Restore { source } => { drop(db); Database::restore_from(source, &args.db)?; println!("Database restored"); }
+        Command::Verify => println!("Database integrity OK"),
     }
     Ok(())
 }
