@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sandeep-database-api",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SDB_DB", "class_name": "SandeepDatabase" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1-sqlite-durable-object", "new_sqlite_classes": ["SandeepDatabase"] }
+  ],
+  "observability": { "enabled": true }
+}
