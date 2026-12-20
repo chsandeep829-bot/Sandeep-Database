@@ -35,6 +35,9 @@ Example:
     curl -H "Authorization: Bearer $SDB_API_TOKEN" http://127.0.0.1:8787/v1/kv
     curl -X PUT -H "Authorization: Bearer $SDB_API_TOKEN" -H "Content-Type: application/json" -d '{"value":"Hello"}' http://127.0.0.1:8787/v1/kv/greeting
 
+## Run on Android with Termux
+See [`docs/TERMUX.md`](docs/TERMUX.md) for a free development setup using your Android phone. The phone must stay awake, powered, and online; this is not reliable production hosting.
+
 ## Native VPS deployment (no Docker)
 See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for a native Ubuntu deployment using systemd and a persistent disk.
 
