@@ -24,9 +24,14 @@ enum Command {
     Backup { destination: String },
     Restore { source: String },
     Verify,
+    Serve { #[arg(long, default_value = "0.0.0.0:8787")] bind: String },
 }
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if let Command::Serve { bind } = args.command {
+        return sandeep_database::server::serve(std::path::PathBuf::from(args.db), bind).await;
+    }
     let mut db = Database::open(&args.db)?;
     match args.command {
         Command::Set { key, value } => { db.set(&key, &value)?; println!("OK"); }
@@ -45,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Backup { destination } => { db.backup_to(destination)?; println!("Backup created"); }
         Command::Restore { source } => { drop(db); Database::restore_from(source, &args.db)?; println!("Database restored"); }
         Command::Verify => println!("Database integrity OK"),
+        Command::Serve { .. } => unreachable!(),
     }
     Ok(())
 }
