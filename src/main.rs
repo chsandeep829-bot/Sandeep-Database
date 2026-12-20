@@ -20,6 +20,7 @@ enum Command {
     Insert { table: String, json: String },
     Select { table: String },
     DeleteRow { table: String, id: u64 },
+    Query { statement: String },
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -37,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (id, row) in &t.rows { println!("{id}: {}", serde_json::to_string(row)?); }
         }
         Command::DeleteRow { table, id } => if db.delete_row(&table, id)? { println!("Row deleted"); } else { println!("Row not found"); },
+        Command::Query { statement } => println!("{}", db.execute(&statement)?),
     }
     Ok(())
 }
