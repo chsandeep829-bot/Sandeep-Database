@@ -50,9 +50,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SDB_API_TOKEN: ${{ secrets.SDB_API_TOKEN }}
         run: |
-          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
-            echo "Cloudflare secrets are not configured; deployment skipped. CI checks passed."
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$SDB_API_TOKEN" ]]; then
+            echo "Required Cloudflare/Sandeep Database secrets are not configured; deployment skipped. CI checks passed."
             exit 0
           fi
           npx wrangler deploy
+          printf '%s' "$SDB_API_TOKEN" | npx wrangler secret put SDB_API_TOKEN
