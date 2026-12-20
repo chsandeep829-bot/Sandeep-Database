@@ -252,7 +252,7 @@ mod tests {
     fn refuses_blank_log_records() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("blank.sdb");
-        std::fs::write(&path, "\\n").unwrap();
+        std::fs::write(&path, "\n").unwrap();
         assert!(Database::open(&path).is_err());
     }
 
