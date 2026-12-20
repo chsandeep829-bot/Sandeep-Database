@@ -28,25 +28,15 @@ Set a strong token (at least 32 characters) before starting the API:
     export SDB_API_TOKEN="replace-with-a-long-random-secret"
     cargo run --release -- --db ./sandeep.db serve --bind 0.0.0.0:8787
 
-The API exposes:
-- `GET /health` — public liveness check
-- `GET /v1/kv` — list key/value entries (Bearer token required)
-- `GET /v1/kv/{key}` — read a value (Bearer token required)
-- `PUT /v1/kv/{key}` — write JSON body `{"value":"text"}` (Bearer token required)
-- `DELETE /v1/kv/{key}` — delete a key (Bearer token required)
+The authenticated API exposes health, key/value, table, row, and query routes. See [`docs/REST_API.md`](docs/REST_API.md) for the complete route list and examples. The current query language is a limited SDBQL subset, not full SQL.
 
 Example:
 
     curl -H "Authorization: Bearer $SDB_API_TOKEN" http://127.0.0.1:8787/v1/kv
     curl -X PUT -H "Authorization: Bearer $SDB_API_TOKEN" -H "Content-Type: application/json" -d '{"value":"Hello"}' http://127.0.0.1:8787/v1/kv/greeting
 
-## Docker
-Build and run with a persistent volume:
-
-    docker build -t sandeep-database .
-    docker run -d --name sandeep-database -p 8787:8787 -v sdb-data:/var/lib/sandeep-db -e SDB_API_TOKEN="$SDB_API_TOKEN" sandeep-database
-
-Keep the database directory on persistent storage and back it up regularly.
+## Native VPS deployment (no Docker)
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for a native Ubuntu deployment using systemd and a persistent disk.
 
 ## CLI examples
 
