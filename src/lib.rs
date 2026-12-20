@@ -45,9 +45,15 @@ impl Database {
         if !path.exists() { File::create(&path)?; }
         let file = File::open(&path)?;
         let mut db = Self { path, data: BTreeMap::new(), tables: BTreeMap::new() };
-        for line in BufReader::new(file).lines() {
+        for (index, line) in BufReader::new(file).lines().enumerate() {
             let line = line?;
-            if let Ok(record) = serde_json::from_str::<Record>(&line) { db.apply(record); }
+            if line.trim().is_empty() {
+                return Err(DbError::Invalid(format!("Corrupt database log at line {}: blank record", index + 1)));
+            }
+            let record = serde_json::from_str::<Record>(&line).map_err(|error| {
+                DbError::Invalid(format!("Corrupt database log at line {}: {error}", index + 1))
+            })?;
+            db.apply(record);
         }
         Ok(db)
     }
@@ -230,6 +236,24 @@ mod tests {
         assert_eq!(db.table("users").unwrap().rows[&1]["age"], 22);
         assert_eq!(db.execute("DELETE FROM users WHERE id = 1").unwrap(), "Row deleted");
         assert!(db.table("users").unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn refuses_corrupt_log_with_line_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.sdb");
+        std::fs::write(&path, "{\\"op\\":\\"set\\",\\"key\\":\\"ok\\",\\"value\\":\\"yes\\"}\\nnot-json\\n").unwrap();
+        let error = Database::open(&path).err().unwrap().to_string();
+        assert!(error.contains("line 2"), "unexpected error: {error}");
+        assert!(error.contains("Corrupt database log"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn refuses_blank_log_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blank.sdb");
+        std::fs::write(&path, "\\n").unwrap();
+        assert!(Database::open(&path).is_err());
     }
 
 }
