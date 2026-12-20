@@ -29,8 +29,8 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    if let Command::Serve { bind } = args.command {
-        return sandeep_database::server::serve(std::path::PathBuf::from(args.db), bind).await;
+    if let Command::Serve { bind } = &args.command {
+        return sandeep_database::server::serve(std::path::PathBuf::from(args.db), bind.clone()).await;
     }
     let mut db = Database::open(&args.db)?;
     match args.command {
