@@ -242,7 +242,7 @@ mod tests {
     fn refuses_corrupt_log_with_line_number() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corrupt.sdb");
-        std::fs::write(&path, "{\\"op\\":\\"set\\",\\"key\\":\\"ok\\",\\"value\\":\\"yes\\"}\\nnot-json\\n").unwrap();
+        std::fs::write(&path, "{\"op\":\"set\",\"key\":\"ok\",\"value\":\"yes\"}\nnot-json\n").unwrap();
         let error = Database::open(&path).err().unwrap().to_string();
         assert!(error.contains("line 2"), "unexpected error: {error}");
         assert!(error.contains("Corrupt database log"), "unexpected error: {error}");
