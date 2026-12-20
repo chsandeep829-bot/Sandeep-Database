@@ -12,6 +12,8 @@ An independent database engine written in Rust. This repository is under active 
 - Initial SDBQL query executor: SELECT, JSON-based INSERT/UPDATE, and DELETE by row ID
 - Replay of operations after process restart
 - Validated file-level backup and restore operations
+- Authenticated HTTP key/value API with bearer-token protection
+- Docker image definition for running the Rust database service
 - Rust unit tests and GitHub Actions CI workflow
 
 ## Build and test
@@ -19,6 +21,32 @@ Requires stable Rust.
 
     cargo test
     cargo build --release
+
+## Run the HTTP API
+Set a strong token (at least 32 characters) before starting the API:
+
+    export SDB_API_TOKEN="replace-with-a-long-random-secret"
+    cargo run --release -- --db ./sandeep.db serve --bind 0.0.0.0:8787
+
+The API exposes:
+- `GET /health` — public liveness check
+- `GET /v1/kv` — list key/value entries (Bearer token required)
+- `GET /v1/kv/{key}` — read a value (Bearer token required)
+- `PUT /v1/kv/{key}` — write JSON body `{"value":"text"}` (Bearer token required)
+- `DELETE /v1/kv/{key}` — delete a key (Bearer token required)
+
+Example:
+
+    curl -H "Authorization: Bearer $SDB_API_TOKEN" http://127.0.0.1:8787/v1/kv
+    curl -X PUT -H "Authorization: Bearer $SDB_API_TOKEN" -H "Content-Type: application/json" -d '{"value":"Hello"}' http://127.0.0.1:8787/v1/kv/greeting
+
+## Docker
+Build and run with a persistent volume:
+
+    docker build -t sandeep-database .
+    docker run -d --name sandeep-database -p 8787:8787 -v sdb-data:/var/lib/sandeep-db -e SDB_API_TOKEN="$SDB_API_TOKEN" sandeep-database
+
+Keep the database directory on persistent storage and back it up regularly.
 
 ## CLI examples
 
@@ -30,22 +58,22 @@ Requires stable Rust.
     cargo run -- --db ./sandeep.db tables
     cargo run -- --db ./sandeep.db delete-row users 1
     cargo run -- --db ./sandeep.db query 'SELECT * FROM users'
-    cargo run -- --db ./sandeep.db query 'INSERT INTO users JSON {"name":"Sandeep","age":21}'
-    cargo run -- --db ./sandeep.db query 'UPDATE users SET JSON {"age":22} WHERE id = 1'
-    cargo run -- --db ./sandeep.db query 'DELETE FROM users WHERE id = 1'
     cargo run -- --db ./sandeep.db backup ./sandeep-backup.sdb
     cargo run -- --db ./sandeep.db restore ./sandeep-backup.sdb
     cargo run -- --db ./sandeep.db verify
 
+## Cloudflare deployment notes
+The Rust engine must run in a persistent container or server; a Worker alone cannot host its local append-only database file. Cloudflare can sit in front of the service using a supported tunnel or container deployment, and R2 can hold off-host backup copies. This repository does not yet deploy automatically to Cloudflare or upload backups to R2. Do not add API credentials until the deployment target and resource bindings are configured.
+
 ## Important limitations
-This is an early single-process prototype, not production-ready. SDBQL currently supports only SELECT * FROM table, INSERT INTO table JSON {...}, UPDATE table SET JSON {...} WHERE id = N, and DELETE FROM table WHERE id = N; it is not full SQL and has no filtering, joins, ordering, or transactions. It does not yet implement B+ tree indexes, transactions, multi-process locking, authentication, encryption, or a network API. Database startup now stops with a line-numbered error when the operation log contains malformed JSON or a blank record, rather than silently skipping it. Backup and restore copy the operation log and validate the backup before restoring. Restore stages a validated copy before replacement; keep a separate backup before using it. Checksums are verified for newly written records; legacy records remain readable but are not retroactively protected. A checksum detects accidental data changes, not deliberate rewriting by an attacker. Automatic repair, torn-write recovery, and compacted snapshots are not implemented yet. Back up data files while the storage format is evolving.
+This remains an early single-process prototype, not production-ready. The HTTP API currently exposes key/value operations only. SDBQL is a limited subset, with no filtering, joins, ordering, transactions, B+ tree indexes, multi-process locking, encryption, or automatic crash repair. The API uses a bearer token supplied through `SDB_API_TOKEN`; keep it private and use HTTPS. Checksums detect accidental data changes, not deliberate rewriting by an attacker. Back up data files while the storage format is evolving.
 
 ## Roadmap
-1. Compacted snapshots and safe recovery from interrupted writes
+1. Snapshot compaction and safe recovery from interrupted writes
 2. Expand SDBQL with typed expressions, filtering, ordering, and constraints
 3. B+ tree indexes
 4. Transactions and concurrency control
-5. Authenticated REST API
+5. R2 backup integration and deployment automation
 6. Web dashboard and Android management app
 
 ## License
