@@ -55,8 +55,27 @@ See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for a native Ubuntu deployment us
     cargo run -- --db ./sandeep.db restore ./sandeep-backup.sdb
     cargo run -- --db ./sandeep.db verify
 
-## Cloudflare deployment notes
-The Rust engine must run in a persistent container or server; a Worker alone cannot host its local append-only database file. Cloudflare can sit in front of the service using a supported tunnel or container deployment, and R2 can hold off-host backup copies. This repository does not yet deploy automatically to Cloudflare or upload backups to R2. Do not add API credentials until the deployment target and resource bindings are configured.
+## Cloudflare deployment
+
+The repository now includes a Cloudflare Workers API backed by a SQLite-backed Durable Object. The Cloudflare runtime uses SQLite directly through `ctx.storage.sql`; it does not use D1, Turso, or another external database provider. The existing Rust append-only engine remains available for local/Termux use and its tests.
+
+- Worker entry point: `worker/index.js`
+- Cloudflare configuration: `wrangler.jsonc`
+- Durable Object class: `SandeepDatabase`
+- Public API: same REST routes documented in `docs/REST_API.md`
+- GitHub Actions: `.github/workflows/cloudflare-deploy.yml`
+
+The API currently routes all requests to one named Durable Object (`sandeep-primary`). This provides a simple single-database deployment, not multi-tenant database isolation or horizontal database sharding. Cloudflare Durable Objects persist their SQLite state independently of Worker process lifetime. Cloudflare usage and storage are subject to the account's current plan limits and billing.
+
+### GitHub Actions deployment
+
+Add these repository Actions secrets:
+- `CLOUDFLARE_API_TOKEN`: an API token with permission to deploy Workers and manage the Durable Object namespace.
+- `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare account ID.
+
+The workflow runs Rust tests and validates the Worker on pushes and pull requests. On pushes to `main`, it deploys only when both Cloudflare secrets are present. Without them, checks still run and deployment is skipped.
+
+See [Cloudflare deployment setup](docs/CLOUDFLARE_DEPLOYMENT.md) before the first deployment.
 
 ## Important limitations
 This remains an early single-process prototype, not production-ready. The HTTP API currently exposes key/value operations only. SDBQL is a limited subset, with no filtering, joins, ordering, transactions, B+ tree indexes, multi-process locking, encryption, or automatic crash repair. The API uses a bearer token supplied through `SDB_API_TOKEN`; keep it private and use HTTPS. Checksums detect accidental data changes, not deliberate rewriting by an attacker. Back up data files while the storage format is evolving.
