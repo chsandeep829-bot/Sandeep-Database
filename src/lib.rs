@@ -10,6 +10,7 @@ enum Record {
     CreateTable { name: String, columns: Vec<String> },
     InsertRow { table: String, id: u64, row: Value },
     DeleteRow { table: String, id: u64 },
+    UpdateRow { table: String, id: u64, row: Value },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +63,7 @@ impl Database {
                 if let Some(t) = self.tables.get_mut(&table) { t.rows.insert(id, row); t.next_id = t.next_id.max(id.saturating_add(1)); }
             }
             Record::DeleteRow { table, id } => { if let Some(t) = self.tables.get_mut(&table) { t.rows.remove(&id); } }
+            Record::UpdateRow { table, id, row } => { if let Some(t) = self.tables.get_mut(&table) { if t.rows.contains_key(&id) { t.rows.insert(id, row); } } }
         }
     }
 
@@ -114,6 +116,66 @@ impl Database {
         let id = t.next_id;
         self.append(Record::InsertRow { table: table.to_string(), id, row })?;
         Ok(id)
+    }
+
+    pub fn update_row(&mut self, table: &str, id: u64, changes: Value) -> Result<bool, DbError> {
+        let t = self.tables.get(table).ok_or_else(|| DbError::Invalid(format!("Unknown table: {table}")))?;
+        let current = match t.rows.get(&id) { Some(row) => row, None => return Ok(false) };
+        let patch = changes.as_object().ok_or_else(|| DbError::Invalid("Update data must be a JSON object".into()))?;
+        let mut updated = current.clone();
+        let object = updated.as_object_mut().ok_or_else(|| DbError::Invalid("Stored row is not an object".into()))?;
+        for (key, value) in patch {
+            if !t.columns.contains(key) { return Err(DbError::Invalid(format!("Unknown column '{key}' in table '{table}'"))); }
+            object.insert(key.clone(), value.clone());
+        }
+        self.append(Record::UpdateRow { table: table.to_string(), id, row: updated })?;
+        Ok(true)
+    }
+
+    /// Execute the initial SDBQL subset. Statements end with an optional semicolon.
+    /// Supported: SELECT * FROM table; INSERT INTO table JSON {...};
+    /// UPDATE table SET JSON {...} WHERE id = N; DELETE FROM table WHERE id = N.
+    pub fn execute(&mut self, statement: &str) -> Result<String, DbError> {
+        let q = statement.trim().trim_end_matches(';').trim();
+        let upper = q.to_ascii_uppercase();
+        if upper.starts_with("SELECT * FROM ") {
+            let table = q[14..].trim();
+            let t = self.tables.get(table).ok_or_else(|| DbError::Invalid(format!("Unknown table: {table}")))?;
+            let rows: Vec<Value> = t.rows.iter().map(|(id, row)| {
+                let mut value = row.clone();
+                if let Some(obj) = value.as_object_mut() { obj.insert("_id".into(), Value::from(*id)); }
+                value
+            }).collect();
+            return Ok(serde_json::to_string_pretty(&rows)?);
+        }
+        if upper.starts_with("INSERT INTO ") {
+            let rest = &q[12..];
+            let (table, json) = rest.split_once(" JSON ").or_else(|| rest.split_once(" json "))
+                .ok_or_else(|| DbError::Invalid("Use: INSERT INTO table JSON {\"column\":value}".into()))?;
+            let row: Value = serde_json::from_str(json.trim())?;
+            let id = self.insert(table.trim(), row)?;
+            return Ok(format!("Inserted row id {id}"));
+        }
+        if upper.starts_with("UPDATE ") {
+            let rest = &q[7..];
+            let (table, tail) = rest.split_once(" SET JSON ").or_else(|| rest.split_once(" set json "))
+                .ok_or_else(|| DbError::Invalid("Use: UPDATE table SET JSON {\"column\":value} WHERE id = N".into()))?;
+            let (json, where_part) = tail.rsplit_once(" WHERE id = ")
+                .or_else(|| tail.rsplit_once(" where id = "))
+                .ok_or_else(|| DbError::Invalid("UPDATE requires WHERE id = N".into()))?;
+            let changes: Value = serde_json::from_str(json.trim())?;
+            let id: u64 = where_part.trim().parse().map_err(|_| DbError::Invalid("Invalid row id".into()))?;
+            return Ok(if self.update_row(table.trim(), id, changes)? { "Row updated".into() } else { "Row not found".into() });
+        }
+        if upper.starts_with("DELETE FROM ") {
+            let rest = &q[12..];
+            let (table, id_text) = rest.split_once(" WHERE id = ")
+                .or_else(|| rest.split_once(" where id = "))
+                .ok_or_else(|| DbError::Invalid("DELETE requires WHERE id = N".into()))?;
+            let id: u64 = id_text.trim().parse().map_err(|_| DbError::Invalid("Invalid row id".into()))?;
+            return Ok(if self.delete_row(table.trim(), id)? { "Row deleted".into() } else { "Row not found".into() });
+        }
+        Err(DbError::Invalid("Unsupported SDBQL statement. Supported: SELECT * FROM, INSERT INTO ... JSON, UPDATE ... SET JSON ... WHERE id, DELETE FROM ... WHERE id".into()))
     }
 
     pub fn delete_row(&mut self, table: &str, id: u64) -> Result<bool, DbError> {
