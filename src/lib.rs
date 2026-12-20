@@ -218,4 +218,18 @@ mod tests {
         assert!(db.delete("temporary").unwrap()); assert!(!db.delete("temporary").unwrap());
         drop(db); assert_eq!(Database::open(path).unwrap().get("temporary"), None);
     }
+    #[test]
+    fn sdbql_select_insert_update_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path().join("query.sdb")).unwrap();
+        db.create_table("users", vec!["name".into(), "age".into()]).unwrap();
+        assert_eq!(db.execute(r#"INSERT INTO users JSON {"name":"Sandeep","age":21}"#).unwrap(), "Inserted row id 1");
+        let selected = db.execute("SELECT * FROM users;").unwrap();
+        assert!(selected.contains("Sandeep"));
+        assert_eq!(db.execute(r#"UPDATE users SET JSON {"age":22} WHERE id = 1"#).unwrap(), "Row updated");
+        assert_eq!(db.table("users").unwrap().rows[&1]["age"], 22);
+        assert_eq!(db.execute("DELETE FROM users WHERE id = 1").unwrap(), "Row deleted");
+        assert!(db.table("users").unwrap().rows.is_empty());
+    }
+
 }
