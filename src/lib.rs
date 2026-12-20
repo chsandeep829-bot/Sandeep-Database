@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs::{File, OpenOptions}, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,6 +14,19 @@ enum Record {
     UpdateRow { table: String, id: u64, row: Value },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LogEntry { record: Record, checksum: String }
+impl LogEntry {
+ fn new(record: &Record) -> Result<Self, DbError> {
+  let checksum = format!("{:x}", Sha256::digest(serde_json::to_vec(record)?));
+  Ok(Self { record: record.clone(), checksum })
+ }
+ fn verify(self, line: usize) -> Result<Record, DbError> {
+  let expected = format!("{:x}", Sha256::digest(serde_json::to_vec(&self.record)?));
+  if self.checksum != expected { return Err(DbError::Invalid(format!("Corrupt database log at line {line}: SHA-256 checksum mismatch"))); }
+  Ok(self.record)
+ }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Table {
     pub columns: Vec<String>,
@@ -50,9 +64,13 @@ impl Database {
             if line.trim().is_empty() {
                 return Err(DbError::Invalid(format!("Corrupt database log at line {}: blank record", index + 1)));
             }
-            let record = serde_json::from_str::<Record>(&line).map_err(|error| {
-                DbError::Invalid(format!("Corrupt database log at line {}: {error}", index + 1))
-            })?;
+            let value: Value = serde_json::from_str(&line).map_err(|error| DbError::Invalid(format!("Corrupt database log at line {}: {error}", index + 1)))?;
+            let record = if value.get("record").is_some() || value.get("checksum").is_some() {
+                let entry: LogEntry = serde_json::from_value(value).map_err(|error| DbError::Invalid(format!("Corrupt database log at line {}: invalid checksummed entry: {error}", index + 1)))?;
+                entry.verify(index + 1)?
+            } else {
+                serde_json::from_value::<Record>(value).map_err(|error| DbError::Invalid(format!("Corrupt database log at line {}: {error}", index + 1)))?
+            };
             db.apply(record);
         }
         Ok(db)
@@ -111,7 +129,8 @@ impl Database {
 
     fn append(&mut self, record: Record) -> Result<(), DbError> {
         let mut file = OpenOptions::new().append(true).open(&self.path)?;
-        serde_json::to_writer(&mut file, &record)?;
+        let entry = LogEntry::new(&record)?;
+        serde_json::to_writer(&mut file, &entry)?;
         file.write_all(b"\n")?;
         file.sync_data()?;
         self.apply(record);
@@ -320,6 +339,28 @@ mod tests {
         std::fs::write(&destination, "").unwrap();
         assert!(Database::restore_from(&backup, &destination).is_err());
         assert_eq!(std::fs::read_to_string(&destination).unwrap(), "");
+    }
+
+    #[test]
+    fn checksummed_records_detect_tampering() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checksummed.sdb");
+        let mut db = Database::open(&path).unwrap();
+        db.set("account", "original").unwrap();
+        drop(db);
+        let contents = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, contents.replace("original", "modified")).unwrap();
+        let error = Database::open(&path).err().unwrap().to_string();
+        assert!(error.contains("SHA-256 checksum mismatch"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn replays_legacy_unchecksummed_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sdb");
+        std::fs::write(&path, "{\"op\":\"set\",\"key\":\"legacy\",\"value\":\"works\"}\n").unwrap();
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.get("legacy"), Some("works"));
     }
 
 }
