@@ -21,6 +21,8 @@ enum Command {
     Select { table: String },
     DeleteRow { table: String, id: u64 },
     Query { statement: String },
+    Backup { destination: String },
+    Restore { source: String },
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -39,6 +41,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::DeleteRow { table, id } => if db.delete_row(&table, id)? { println!("Row deleted"); } else { println!("Row not found"); },
         Command::Query { statement } => println!("{}", db.execute(&statement)?),
+        Command::Backup { destination } => { db.backup_to(destination)?; println!("Backup created"); }
+        Command::Restore { source } => { drop(db); Database::restore_from(source, &args.db)?; println!("Database restored"); }
     }
     Ok(())
 }
