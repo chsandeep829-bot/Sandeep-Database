@@ -18,21 +18,16 @@ Add:
 
 Do not put either value in source files, commits, or chat messages.
 
-## 3. Add the database API token as a Worker secret
+## 3. Generate the database API token
 
-Generate a random secret of at least 32 characters. For example, on a trusted local terminal:
+Generate a random secret of at least 32 characters on a trusted device:
 
 ```bash
 openssl rand -hex 32
 ```
 
-After the first deployment, set the Worker secret from the repository root:
+Add the generated value as the `SDB_API_TOKEN` GitHub Actions secret. Do not paste it into chat or commit it. The workflow installs it as a Cloudflare Worker secret after each successful deployment. The health endpoint is public; all database endpoints require `Authorization: Bearer <SDB_API_TOKEN>`.
 
-```bash
-npx wrangler secret put SDB_API_TOKEN
-```
-
-Paste the generated value into the hidden prompt. Do not commit it. The health endpoint is public; all database endpoints require `Authorization: Bearer <SDB_API_TOKEN>`.
 
 ## 4. Deploy
 
