@@ -81,7 +81,7 @@ export class SandeepDatabase extends DurableObject {
       "SELECT name, columns_json, next_id FROM sdb_tables WHERE name = ?", name,
     ).toArray()[0];
     if (!table) return null;
-    const rows = this.listRows(name);
+    const rows = await this.listRows(name);
     return { columns: JSON.parse(table.columns_json), rows: Object.fromEntries(rows.map((r) => [r._id, Object.fromEntries(Object.entries(r).filter(([k]) => k !== "_id"))])), next_id: table.next_id };
   }
   async listRows(name) {
@@ -132,16 +132,16 @@ export class SandeepDatabase extends DurableObject {
     const q = statement.trim().replace(/;\s*$/, "").trim();
     let match = q.match(/^SELECT\s+\*\s+FROM\s+([A-Za-z_][A-Za-z0-9_-]{0,62})$/i);
     if (match) {
-      const rows = this.listRows(match[1]);
+      const rows = await this.listRows(match[1]);
       if (!rows) throw new Error(`Unknown table: ${match[1]}`);
       return JSON.stringify(rows, null, 2);
     }
     match = q.match(/^INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_-]{0,62})\s+JSON\s+(\{[\s\S]*\})$/i);
-    if (match) return `Inserted row id ${this.insertRow(match[1], JSON.parse(match[2])).id}`;
+    if (match) return `Inserted row id ${(await this.insertRow(match[1], JSON.parse(match[2]))).id}`;
     match = q.match(/^UPDATE\s+([A-Za-z_][A-Za-z0-9_-]{0,62})\s+SET\s+JSON\s+(\{[\s\S]*\})\s+WHERE\s+id\s*=\s*(\d+)$/i);
-    if (match) return this.updateRow(match[1], Number(match[3]), JSON.parse(match[2])) ? "Row updated" : "Row not found";
+    if (match) return await this.updateRow(match[1], Number(match[3]), JSON.parse(match[2])) ? "Row updated" : "Row not found";
     match = q.match(/^DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_-]{0,62})\s+WHERE\s+id\s*=\s*(\d+)$/i);
-    if (match) return this.deleteRow(match[1], Number(match[2])) ? "Row deleted" : "Row not found";
+    if (match) return await this.deleteRow(match[1], Number(match[2])) ? "Row deleted" : "Row not found";
     throw new Error("Unsupported SDBQL statement. Supported: SELECT * FROM, JSON INSERT, JSON UPDATE ... WHERE id, DELETE ... WHERE id");
   }
 }
