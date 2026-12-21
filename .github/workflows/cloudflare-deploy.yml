@@ -1,4 +1,4 @@
-name: Sandeep Database CI and Cloudflare Deploy
+name: Sandeep Database CI
 
 on:
   push:
@@ -20,40 +20,3 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --all-targets
       - run: cargo build --release
-
-  worker-check:
-    name: Cloudflare Worker validation
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm install
-      - run: npm run check
-      - run: npx wrangler deploy --dry-run
-
-  deploy:
-    name: Deploy Sandeep Database to Cloudflare
-    needs: [rust-tests, worker-check]
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm install
-      - name: Deploy Worker (only when credentials are configured)
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          SDB_API_TOKEN: ${{ secrets.SDB_API_TOKEN }}
-        run: |
-          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$SDB_API_TOKEN" ]]; then
-            echo "Required Cloudflare/Sandeep Database secrets are not configured; deployment skipped. CI checks passed."
-            exit 0
-          fi
-          npx wrangler deploy
-          printf '%s' "$SDB_API_TOKEN" | npx wrangler secret put SDB_API_TOKEN
