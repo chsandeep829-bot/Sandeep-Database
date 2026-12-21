@@ -23,7 +23,7 @@ struct ApiState {
 struct PutValue { value: String }
 
 #[derive(Deserialize)]
-struct PageParams { limit: Option<usize>, offset: Option<usize> }
+struct PageParams { limit: Option<usize>, offset: Option<usize>, prefix: Option<String> }
 
 fn page_bounds(params: &PageParams) -> Result<(usize, usize), ApiError> {
     let limit = params.limit.unwrap_or(100);
@@ -110,6 +110,20 @@ async fn delete_value(
     require_auth(&headers, &state)?;
     if lock_db(&state)?.delete(key).map_err(db_error)? { Ok(StatusCode::NO_CONTENT) }
     else { Err(error(StatusCode::NOT_FOUND, "Key not found")) }
+}
+
+async fn list_values_page(
+    State(state): State<ApiState>, headers: HeaderMap, Query(params): Query<PageParams>,
+) -> Result<Json<Value>, ApiError> {
+    require_auth(&headers, &state)?;
+    let (limit, offset) = page_bounds(&params)?;
+    let prefix = params.prefix.as_deref().unwrap_or("");
+    let db = lock_db(&state)?;
+    let matching: Vec<_> = db.list().filter(|(key, _)| key.starts_with(prefix)).collect();
+    let total = matching.len();
+    let values: Vec<ValueResponse> = matching.into_iter().skip(offset).take(limit)
+        .map(|(key,value)| ValueResponse { key:key.into(), value:value.into() }).collect();
+    Ok(Json(json!({"items":values,"limit":limit,"offset":offset,"total":total,"prefix":prefix})))
 }
 
 async fn list_values(
@@ -262,6 +276,20 @@ async fn tenant_delete(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,k)):Axum
     if tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.delete(k).map_err(db_error)? {Ok(StatusCode::NO_CONTENT)}
     else {Err(error(StatusCode::NOT_FOUND,"Key not found"))}
 }
+async fn tenant_list_page(
+    State(s): State<ApiState>, h: HeaderMap, AxumPath(n): AxumPath<String>, Query(params): Query<PageParams>,
+) -> Result<Json<Value>,ApiError> {
+    let (limit,offset)=page_bounds(&params)?;
+    let prefix=params.prefix.as_deref().unwrap_or("");
+    let db=tenant_db(&s,&n,&h)?;
+    let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    let matching:Vec<_>=db.list().filter(|(key,_)|key.starts_with(prefix)).collect();
+    let total=matching.len();
+    let items:Vec<ValueResponse>=matching.into_iter().skip(offset).take(limit)
+        .map(|(key,value)|ValueResponse{key:key.into(),value:value.into()}).collect();
+    Ok(Json(json!({"items":items,"limit":limit,"offset":offset,"total":total,"prefix":prefix})))
+}
+
 async fn tenant_list(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<String>)->Result<Json<Vec<ValueResponse>>,ApiError>{
     let db=tenant_db(&s,&n,&h)?;let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
     Ok(Json(db.list().map(|(k,v)|ValueResponse{key:k.into(),value:v.into()}).collect()))
@@ -335,6 +363,7 @@ fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/kv", get(list_values))
+        .route("/v1/kv/page", get(list_values_page))
         .route("/v1/kv/{key}", get(get_value).put(put_value).delete(delete_value))
         .route("/v1/tables", get(list_tables).post(create_table))
         .route("/v1/tables/{name}", get(get_table))
@@ -346,6 +375,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/query", axum::routing::post(execute_query))
         .route("/v1/transaction", axum::routing::post(execute_transaction))
         .route("/v1/databases/{database}/kv", get(tenant_list))
+        .route("/v1/databases/{database}/kv/page", get(tenant_list_page))
         .route("/v1/databases/{database}/kv/{key}", get(tenant_get).put(tenant_put).delete(tenant_delete))
         .route("/v1/databases/{database}/tables", get(tenant_tables).post(tenant_create_table))
         .route("/v1/databases/{database}/tables/{table}", get(tenant_get_table))
