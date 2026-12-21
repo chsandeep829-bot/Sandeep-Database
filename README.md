@@ -14,6 +14,7 @@ Sandeep Database is an independent persistent database engine written in Rust. T
 - Initial SDBQL subset: SELECT, JSON INSERT, JSON UPDATE, DELETE by row ID
 - File backup and validated restore
 - Authenticated Rust/Axum HTTP API
+- Isolated per-database key/value API files with independent bearer tokens configured through `SDB_DATABASE_TOKENS`
 - Rust unit tests, HTTP API integration tests, and GitHub Actions CI
 
 ## Build and test
@@ -58,7 +59,7 @@ The database file must live on persistent storage. Termux on a phone is suitable
 
 ## Current limitations
 
-This is an early single-process engine, not production-ready. It currently has no multi-tenant database isolation, per-user API keys, transactions, SQL filtering/joins/order-by, indexes, multi-process locking, encryption at rest, rate limiting, or automatic log compaction/crash repair. The API uses one bearer token from `SDB_API_TOKEN`. Protect it and use HTTPS. SHA-256 checksums detect accidental corruption, not deliberate tampering by an attacker.
+This is an early single-process engine, not production-ready. Tenant-isolated key/value databases are available through `/v1/databases/{database}/kv...` with separate tokens configured by `SDB_DATABASE_TOKENS`. The main database and its table/query routes still use the administrator bearer token from `SDB_API_TOKEN`. Tenant table/row/query routes, token hashing/rotation, transactions, SQL filtering/joins/order-by, indexes, multi-process locking, encryption at rest, rate limiting, and automatic log compaction are not implemented. Protect it and use HTTPS. SHA-256 checksums detect accidental corruption, not deliberate tampering by an attacker.
 
 ## Sandeep Storage integration
 
@@ -66,7 +67,7 @@ Sandeep Storage is not yet implemented in this repository. The intended design s
 
 ## Roadmap
 
-1. Stronger API-key management and tenant isolation
+1. Extend tenant isolation to tables, rows, and queries; add secure key rotation
 2. Multi-process-safe storage and transaction support
 3. Log compaction and recovery improvements
 4. Expanded SDBQL, filtering, ordering, and indexes
