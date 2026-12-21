@@ -26,6 +26,12 @@ struct PutValue { value: String }
 struct CreateTableBody { name: String, columns: Vec<String> }
 
 #[derive(Deserialize)]
+struct IndexBody { column: String }
+
+#[derive(Deserialize)]
+struct IndexLookupBody { value: Value }
+
+#[derive(Deserialize)]
 struct QueryBody { statement: String }
 
 #[derive(Deserialize)]
@@ -168,6 +174,22 @@ async fn delete_row(
     else { Err(error(StatusCode::NOT_FOUND, "Row not found")) }
 }
 
+async fn create_index(State(state): State<ApiState>, headers: HeaderMap, AxumPath(table): AxumPath<String>, Json(body): Json<IndexBody>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_auth(&headers, &state)?;
+    lock_db(&state)?.create_index(&table, &body.column).map_err(db_error)?;
+    Ok((StatusCode::CREATED, Json(json!({"table":table,"column":body.column,"created":true}))))
+}
+
+async fn lookup_index(State(state): State<ApiState>, headers: HeaderMap, AxumPath((table,column)): AxumPath<(String,String)>, Json(body): Json<IndexLookupBody>) -> Result<Json<Value>, ApiError> {
+    require_auth(&headers, &state)?;
+    let db = lock_db(&state)?;
+    let ids = db.lookup_index(&table, &column, &body.value).map_err(db_error)?;
+    let rows: Vec<Value> = ids.into_iter().filter_map(|id| db.table(&table).and_then(|t| t.rows.get(&id)).map(|row| {
+        let mut value=row.clone(); if let Some(object)=value.as_object_mut(){object.insert("_id".into(),Value::from(id));} value
+    })).collect();
+    Ok(Json(json!({"rows":rows})))
+}
+
 async fn execute_query(
     State(state): State<ApiState>, headers: HeaderMap, Json(body): Json<QueryBody>,
 ) -> Result<Json<Value>, ApiError> {
@@ -243,6 +265,17 @@ async fn tenant_update_row(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t,id
 async fn tenant_delete_row(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t,id)):AxumPath<(String,String,u64)>)->Result<StatusCode,ApiError>{
     if tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.delete_row(&t,id).map_err(db_error)?{Ok(StatusCode::NO_CONTENT)}else{Err(error(StatusCode::NOT_FOUND,"Row not found"))}
 }
+async fn tenant_create_index(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t)):AxumPath<(String,String)>,Json(b):Json<IndexBody>)->Result<(StatusCode,Json<Value>),ApiError>{
+    tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.create_index(&t,&b.column).map_err(db_error)?;
+    Ok((StatusCode::CREATED,Json(json!({"table":t,"column":b.column,"created":true}))))
+}
+async fn tenant_lookup_index(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t,c)):AxumPath<(String,String,String)>,Json(b):Json<IndexLookupBody>)->Result<Json<Value>,ApiError>{
+    let db=tenant_db(&s,&n,&h)?;let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    let ids=db.lookup_index(&t,&c,&b.value).map_err(db_error)?;
+    let rows:Vec<Value>=ids.into_iter().filter_map(|id|db.table(&t).and_then(|x|x.rows.get(&id)).map(|row|{let mut v=row.clone();if let Some(o)=v.as_object_mut(){o.insert("_id".into(),Value::from(id));}v})).collect();
+    Ok(Json(json!({"rows":rows})))
+}
+
 async fn tenant_query(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<String>,Json(b):Json<QueryBody>)->Result<Json<Value>,ApiError>{
     let result=tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.execute(&b.statement).map_err(db_error)?;
     Ok(Json(json!({"result":result})))
@@ -263,6 +296,8 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/tables/{name}", get(get_table))
         .route("/v1/tables/{name}/rows", get(list_rows).post(insert_row))
         .route("/v1/tables/{name}/rows/{id}", put(update_row).delete(delete_row))
+        .route("/v1/tables/{name}/indexes", axum::routing::post(create_index))
+        .route("/v1/tables/{name}/indexes/{column}/lookup", axum::routing::post(lookup_index))
         .route("/v1/query", axum::routing::post(execute_query))
         .route("/v1/transaction", axum::routing::post(execute_transaction))
         .route("/v1/databases/{database}/kv", get(tenant_list))
@@ -271,6 +306,8 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/databases/{database}/tables/{table}", get(tenant_get_table))
         .route("/v1/databases/{database}/tables/{table}/rows", get(tenant_rows).post(tenant_insert_row))
         .route("/v1/databases/{database}/tables/{table}/rows/{id}", put(tenant_update_row).delete(tenant_delete_row))
+        .route("/v1/databases/{database}/tables/{table}/indexes", axum::routing::post(tenant_create_index))
+        .route("/v1/databases/{database}/tables/{table}/indexes/{column}/lookup", axum::routing::post(tenant_lookup_index))
         .route("/v1/databases/{database}/query", axum::routing::post(tenant_query))
         .route("/v1/databases/{database}/transaction", axum::routing::post(tenant_transaction))
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
