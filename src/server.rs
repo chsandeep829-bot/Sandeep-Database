@@ -180,7 +180,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/tables/{name}/rows", get(list_rows).post(insert_row))
         .route("/v1/tables/{name}/rows/{id}", put(update_row).delete(delete_row))
         .route("/v1/query", axum::routing::post(execute_query))
-        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
         .with_state(state)
 }
 
@@ -255,10 +255,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_bodies_over_one_mib_are_rejected() {
+    async fn request_bodies_over_twenty_five_mib_are_rejected() {
         let (app, _dir) = test_app();
         let auth = format!("Bearer {}", "t".repeat(48));
-        let body = format!(r#"{{"value":"{}"}}"#, "x".repeat(1024 * 1024));
+        let body = format!(r#"{{"value":"{}"}}"#, "x".repeat(25 * 1024 * 1024));
         let response = app.oneshot(Request::builder().method("PUT").uri("/v1/kv/large")
             .header(header::AUTHORIZATION, auth).header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body)).unwrap()).await.unwrap();
