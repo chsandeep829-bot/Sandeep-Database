@@ -108,3 +108,27 @@ curl -X POST "$SDB_URL/v1/query" \
 ## Important current limitations
 
 The engine is a single-process database using append-only files. The API serializes in-process access through mutexes. Startup recovery discards an unterminated final log record but deliberately fails on malformed complete records. Tenant databases have independent files and configured bearer tokens, but tokens are currently supplied as plaintext environment configuration and there is no API for creating, rotating, or revoking them. Transactions currently cover key/value operations only. The engine does not yet provide SQL filtering/joins/indexes, multi-process locking, rate limiting, or a production deployment. Keep it behind HTTPS and a trusted reverse proxy, restrict access, and do not use it for important customer data until the remaining controls, crash-recovery testing, and operational monitoring are complete.
+
+## Table indexes
+
+Create a persistent equality index on a table column:
+
+```http
+POST /v1/tables/users/indexes
+Authorization: Bearer YOUR_SDB_API_TOKEN
+Content-Type: application/json
+
+{"column":"email"}
+```
+
+Look up rows by an indexed value:
+
+```http
+POST /v1/tables/users/indexes/email/lookup
+Authorization: Bearer YOUR_SDB_API_TOKEN
+Content-Type: application/json
+
+{"value":"user@example.com"}
+```
+
+The lookup response is `{"rows":[...]}`. Indexes are rebuilt from the operation log during startup and maintained on inserts, updates, and deletes. The tenant equivalents are under `/v1/databases/{database}/tables/{table}/indexes` and `/v1/databases/{database}/tables/{table}/indexes/{column}/lookup`, using that database's tenant bearer token. Indexes currently support equality lookups on JSON values; range scans and unique constraints are not provided.
