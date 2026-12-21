@@ -57,6 +57,14 @@ impl From<std::io::Error> for DbError { fn from(e: std::io::Error) -> Self { Sel
 impl From<serde_json::Error> for DbError { fn from(e: serde_json::Error) -> Self { Self::Json(e) } }
 
 /// Single-process database with an append-only persistent operation log.
+#[derive(Debug, Clone, Serialize)]
+pub struct DatabaseStats {
+    pub key_count: usize,
+    pub table_count: usize,
+    pub row_count: usize,
+    pub storage_bytes: u64,
+}
+
 pub struct Database {
     path: PathBuf,
     data: BTreeMap<String, String>,
@@ -287,6 +295,13 @@ impl Database {
         Ok(index.get(&key).map(|ids| ids.iter().copied().collect()).unwrap_or_default())
     }
 
+    /// Return logical record counts and the current on-disk log size.
+    pub fn stats(&self) -> Result<DatabaseStats, DbError> {
+        let row_count = self.tables.values().map(|table| table.rows.len()).sum();
+        let storage_bytes = std::fs::metadata(&self.path)?.len();
+        Ok(DatabaseStats { key_count: self.data.len(), table_count: self.tables.len(), row_count, storage_bytes })
+    }
+
     pub fn table_names(&self) -> impl Iterator<Item = &str> { self.tables.keys().map(String::as_str) }
     pub fn table(&self, name: &str) -> Option<&Table> { self.tables.get(name) }
 
@@ -430,6 +445,21 @@ mod tests {
         let db = Database::open(&path).unwrap();
         assert_eq!(db.lookup_index("users", "age", &Value::from(20)).unwrap(), Vec::<u64>::new());
         assert_eq!(db.lookup_index("users", "age", &Value::from(21)).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn reports_database_statistics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stats.sdb");
+        let mut db = Database::open(&path).unwrap();
+        db.set("one", "1").unwrap();
+        db.create_table("users", vec!["name".into()]).unwrap();
+        db.insert("users", serde_json::json!({"name":"Sandeep"})).unwrap();
+        let stats = db.stats().unwrap();
+        assert_eq!(stats.key_count, 1);
+        assert_eq!(stats.table_count, 1);
+        assert_eq!(stats.row_count, 1);
+        assert!(stats.storage_bytes > 0);
     }
 
     #[test]
