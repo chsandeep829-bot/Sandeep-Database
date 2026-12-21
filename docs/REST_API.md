@@ -9,7 +9,7 @@ Authorization: Bearer YOUR_SDB_API_TOKEN
 Content-Type: application/json
 ```
 
-## Health
+The API rejects request bodies larger than 1 MiB with HTTP `413 Payload Too Large`.\n\n## Health
 
 - `GET /health` — public liveness check.
 
