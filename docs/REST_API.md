@@ -132,3 +132,14 @@ Content-Type: application/json
 ```
 
 The lookup response is `{"rows":[...]}`. Indexes are rebuilt from the operation log during startup and maintained on inserts, updates, and deletes. The tenant equivalents are under `/v1/databases/{database}/tables/{table}/indexes` and `/v1/databases/{database}/tables/{table}/indexes/{column}/lookup`, using that database's tenant bearer token. Indexes currently support equality lookups on JSON values; range scans and unique constraints are not provided.
+
+
+## Equality-filtered SELECT
+
+The SDBQL query endpoint also supports equality filters:
+
+```json
+{"statement":"SELECT * FROM users WHERE age = 21"}
+```
+
+The right-hand value must be valid JSON (for example, a number, boolean, null, or quoted string). If the selected column has an index, the engine uses that index; otherwise it scans the table. This is equality-only filtering: range comparisons, joins, ordering, and arbitrary SQL are not supported.
