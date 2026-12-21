@@ -6,7 +6,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::{Arc, Mutex}};
+use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}};
 
 use crate::{Database, Table};
 
@@ -14,6 +14,9 @@ use crate::{Database, Table};
 struct ApiState {
     db: Arc<Mutex<Database>>,
     token: Arc<String>,
+    tenant_tokens: Arc<HashMap<String, String>>,
+    tenant_dbs: Arc<Mutex<HashMap<String, Arc<Mutex<Database>>>>>,
+    data_dir: Arc<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -170,6 +173,39 @@ async fn execute_query(
     Ok(Json(json!({ "result": result })))
 }
 
+
+fn valid_database_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+fn tenant_db(state: &ApiState, name: &str, headers: &HeaderMap) -> Result<Arc<Mutex<Database>>, ApiError> {
+    if !valid_database_name(name) { return Err(error(StatusCode::BAD_REQUEST, "Invalid database name")); }
+    let supplied = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "Missing or invalid bearer token"))?;
+    let expected = state.tenant_tokens.get(name).ok_or_else(|| error(StatusCode::NOT_FOUND, "Database not found"))?;
+    if supplied != expected { return Err(error(StatusCode::UNAUTHORIZED, "Missing or invalid bearer token")); }
+    let mut databases = state.tenant_dbs.lock().map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Database registry lock poisoned"))?;
+    if let Some(db) = databases.get(name) { return Ok(db.clone()); }
+    let db = Arc::new(Mutex::new(Database::open(state.data_dir.join(format!("{name}.sdb"))).map_err(db_error)?));
+    databases.insert(name.to_owned(), db.clone());
+    Ok(db)
+}
+async fn tenant_get(State(s): State<ApiState>, h: HeaderMap, AxumPath((n,k)): AxumPath<(String,String)>) -> Result<Json<ValueResponse>,ApiError> {
+    let db=tenant_db(&s,&n,&h)?; let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    db.get(&k).map(|v|Json(ValueResponse{key:k,value:v.to_owned()})).ok_or_else(||error(StatusCode::NOT_FOUND,"Key not found"))
+}
+async fn tenant_put(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,k)):AxumPath<(String,String)>,Json(b):Json<PutValue>)->Result<StatusCode,ApiError>{
+    tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.set(k,b.value).map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn tenant_delete(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,k)):AxumPath<(String,String)>)->Result<StatusCode,ApiError>{
+    if tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.delete(k).map_err(db_error)? {Ok(StatusCode::NO_CONTENT)}
+    else {Err(error(StatusCode::NOT_FOUND,"Key not found"))}
+}
+async fn tenant_list(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<String>)->Result<Json<Vec<ValueResponse>>,ApiError>{
+    let db=tenant_db(&s,&n,&h)?;let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    Ok(Json(db.list().map(|(k,v)|ValueResponse{key:k.into(),value:v.into()}).collect()))
+}
+
 fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -180,6 +216,8 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/tables/{name}/rows", get(list_rows).post(insert_row))
         .route("/v1/tables/{name}/rows/{id}", put(update_row).delete(delete_row))
         .route("/v1/query", axum::routing::post(execute_query))
+        .route("/v1/databases/{database}/kv", get(tenant_list))
+        .route("/v1/databases/{database}/kv/{key}", get(tenant_get).put(tenant_put).delete(tenant_delete))
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
         .with_state(state)
 }
@@ -190,8 +228,17 @@ pub async fn serve(path: PathBuf, bind: String) -> Result<(), Box<dyn std::error
     if token.len() < 32 {
         return Err("SDB_API_TOKEN must contain at least 32 characters".into());
     }
+    let data_dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).join("sdb-databases");
+    std::fs::create_dir_all(&data_dir)?;
+    let mut tenant_tokens = HashMap::new();
+    for entry in std::env::var("SDB_DATABASE_TOKENS").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+        let (name, secret) = entry.split_once('=').ok_or("SDB_DATABASE_TOKENS entries must use database=token")?;
+        if !valid_database_name(name) || secret.len() < 32 || tenant_tokens.insert(name.to_owned(),secret.to_owned()).is_some() {
+            return Err("Invalid or duplicate SDB_DATABASE_TOKENS entry".into());
+        }
+    }
     let db = Database::open(path)?;
-    let state = ApiState { db: Arc::new(Mutex::new(db)), token: Arc::new(token) };
+    let state = ApiState { db: Arc::new(Mutex::new(db)), token: Arc::new(token), tenant_tokens: Arc::new(tenant_tokens), tenant_dbs: Arc::new(Mutex::new(HashMap::new())), data_dir: Arc::new(data_dir) };
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     println!("Sandeep Database API listening on {bind}");
@@ -210,7 +257,7 @@ mod tests {
     fn test_app() -> (Router, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(dir.path().join("api.sdb")).unwrap();
-        let state = ApiState { db: Arc::new(Mutex::new(db)), token: Arc::new("t".repeat(48)) };
+        let state = ApiState { db: Arc::new(Mutex::new(db)), token: Arc::new("t".repeat(48)), tenant_tokens: Arc::new(HashMap::from([("alpha".into(),"a".repeat(48)),("beta".into(),"b".repeat(48))])), tenant_dbs: Arc::new(Mutex::new(HashMap::new())), data_dir: Arc::new(dir.path().join("tenants")) };
         (build_router(state), dir)
     }
 
@@ -263,6 +310,24 @@ mod tests {
             .header(header::AUTHORIZATION, auth).header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body)).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+
+    #[tokio::test]
+    async fn tenant_database_keys_are_isolated() {
+        let (app,_dir)=test_app();
+        let req=|token:String,value:&str| Request::builder().method("PUT").uri("/v1/databases/alpha/kv/shared")
+            .header(header::AUTHORIZATION,token).header(header::CONTENT_TYPE,"application/json")
+            .body(Body::from(format!(r#"{{"value":"{value}"}}"#))).unwrap();
+        let ok=app.clone().oneshot(req(format!("Bearer {}","a".repeat(48)),"alpha")).await.unwrap();
+        assert_eq!(ok.status(),StatusCode::NO_CONTENT);
+        let denied=app.clone().oneshot(req(format!("Bearer {}","b".repeat(48)),"wrong")).await.unwrap();
+        assert_eq!(denied.status(),StatusCode::UNAUTHORIZED);
+        let read=app.oneshot(Request::builder().uri("/v1/databases/alpha/kv/shared")
+            .header(header::AUTHORIZATION,format!("Bearer {}","a".repeat(48))).body(Body::empty()).unwrap()).await.unwrap();
+        let body=read.into_body().collect().await.unwrap().to_bytes();
+        let value:Value=serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["value"],"alpha");
     }
 
     #[tokio::test]
