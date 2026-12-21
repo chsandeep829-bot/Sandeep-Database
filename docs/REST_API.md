@@ -11,9 +11,9 @@ Content-Type: application/json
 
 The API rejects request bodies larger than 25 MiB with HTTP `413 Payload Too Large`.
 
-## Per-database key/value isolation
+## Per-database isolation
 
-The server also supports separate database files and bearer tokens for key/value access. Configure `SDB_DATABASE_TOKENS` as a comma-separated list of `database_name=token` entries. Each token must contain at least 32 characters; database names may contain only letters, numbers, `_`, and `-` (maximum 64 characters). Example:
+The server supports separate database files and bearer tokens for each configured tenant. Configure `SDB_DATABASE_TOKENS` as a comma-separated list of `database_name=token` entries. Each token must contain at least 32 characters; database names may contain only letters, numbers, `_`, and `-` (maximum 64 characters). Example:
 
 ```bash
 export SDB_DATABASE_TOKENS="app1=REPLACE_WITH_A_RANDOM_32_CHAR_SECRET,app2=REPLACE_WITH_ANOTHER_RANDOM_32_CHAR_SECRET"
