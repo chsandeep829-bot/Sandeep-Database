@@ -440,6 +440,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn row_pagination_returns_correct_page_and_rejects_invalid_limit() {
+        let (app, _dir) = test_app();
+        let auth = format!("Bearer {}", "t".repeat(48));
+        let create = app.clone().oneshot(Request::builder().method("POST").uri("/v1/tables")
+            .header(header::AUTHORIZATION, &auth).header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"name":"items","columns":["value"]}"#)).unwrap()).await.unwrap();
+        assert_eq!(create.status(), StatusCode::CREATED);
+
+        for value in ["first", "second", "third"] {
+            let response = app.clone().oneshot(Request::builder().method("POST").uri("/v1/tables/items/rows")
+                .header(header::AUTHORIZATION, &auth).header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"value":"{value}"}}"#))).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+        }
+
+        let page = app.clone().oneshot(Request::builder().uri("/v1/tables/items/rows/page?limit=1&offset=1")
+            .header(header::AUTHORIZATION, &auth).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = page.into_body().collect().await.unwrap().to_bytes();
+        let result: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["total"], 3);
+        assert_eq!(result["limit"], 1);
+        assert_eq!(result["offset"], 1);
+        assert_eq!(result["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(result["rows"][0]["value"], "second");
+        assert_eq!(result["rows"][0]["_id"], 2);
+
+        let invalid = app.oneshot(Request::builder().uri("/v1/tables/items/rows/page?limit=1001")
+            .header(header::AUTHORIZATION, auth).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
     async fn request_bodies_over_twenty_five_mib_are_rejected() {
         let (app, _dir) = test_app();
         let auth = format!("Bearer {}", "t".repeat(48));
