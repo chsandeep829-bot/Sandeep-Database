@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}};
 
-use crate::{Database, Table};
+use crate::{Database, Table, TransactionOperation};
 
 #[derive(Clone)]
 struct ApiState {
@@ -27,6 +27,9 @@ struct CreateTableBody { name: String, columns: Vec<String> }
 
 #[derive(Deserialize)]
 struct QueryBody { statement: String }
+
+#[derive(Deserialize)]
+struct TransactionBody { operations: Vec<TransactionOperation> }
 
 #[derive(Serialize)]
 struct ValueResponse { key: String, value: String }
@@ -173,6 +176,13 @@ async fn execute_query(
     Ok(Json(json!({ "result": result })))
 }
 
+async fn execute_transaction(State(state):State<ApiState>,headers:HeaderMap,Json(body):Json<TransactionBody>)->Result<Json<Value>,ApiError>{
+    require_auth(&headers,&state)?;
+    let count=body.operations.len();
+    lock_db(&state)?.transaction(body.operations).map_err(db_error)?;
+    Ok(Json(json!({"committed":true,"operations":count})))
+}
+
 
 fn valid_database_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -238,6 +248,12 @@ async fn tenant_query(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<
     Ok(Json(json!({"result":result})))
 }
 
+async fn tenant_transaction(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<String>,Json(b):Json<TransactionBody>)->Result<Json<Value>,ApiError>{
+    let count=b.operations.len();
+    tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.transaction(b.operations).map_err(db_error)?;
+    Ok(Json(json!({"committed":true,"operations":count})))
+}
+
 fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -248,6 +264,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/tables/{name}/rows", get(list_rows).post(insert_row))
         .route("/v1/tables/{name}/rows/{id}", put(update_row).delete(delete_row))
         .route("/v1/query", axum::routing::post(execute_query))
+        .route("/v1/transaction", axum::routing::post(execute_transaction))
         .route("/v1/databases/{database}/kv", get(tenant_list))
         .route("/v1/databases/{database}/kv/{key}", get(tenant_get).put(tenant_put).delete(tenant_delete))
         .route("/v1/databases/{database}/tables", get(tenant_tables).post(tenant_create_table))
@@ -255,6 +272,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/databases/{database}/tables/{table}/rows", get(tenant_rows).post(tenant_insert_row))
         .route("/v1/databases/{database}/tables/{table}/rows/{id}", put(tenant_update_row).delete(tenant_delete_row))
         .route("/v1/databases/{database}/query", axum::routing::post(tenant_query))
+        .route("/v1/databases/{database}/transaction", axum::routing::post(tenant_transaction))
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
         .with_state(state)
 }
@@ -365,6 +383,21 @@ mod tests {
         let body=read.into_body().collect().await.unwrap().to_bytes();
         let value:Value=serde_json::from_slice(&body).unwrap();
         assert_eq!(value["value"],"alpha");
+    }
+
+    #[tokio::test]
+    async fn authenticated_transaction_commits_multiple_key_changes() {
+        let (app,_dir)=test_app();
+        let auth=format!("Bearer {}","t".repeat(48));
+        let response=app.clone().oneshot(Request::builder().method("POST").uri("/v1/transaction")
+            .header(header::AUTHORIZATION,&auth).header(header::CONTENT_TYPE,"application/json")
+            .body(Body::from(r#"{"operations":[{"op":"set","key":"one","value":"1"},{"op":"set","key":"two","value":"2"}]}"#)).unwrap()).await.unwrap();
+        assert_eq!(response.status(),StatusCode::OK);
+        let read=app.oneshot(Request::builder().uri("/v1/kv")
+            .header(header::AUTHORIZATION,auth).body(Body::empty()).unwrap()).await.unwrap();
+        let body=read.into_body().collect().await.unwrap().to_bytes();
+        let values:Value=serde_json::from_slice(&body).unwrap();
+        assert_eq!(values.as_array().unwrap().len(),2);
     }
 
     #[tokio::test]
