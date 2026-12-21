@@ -44,7 +44,9 @@ Tenant table and query routes are:
 - `GET /v1/tables` — list table names.
 - `POST /v1/tables` — create a table with `{"name":"users","columns":["name","email"]}`.
 - `GET /v1/tables/{name}` — return table schema and stored rows.
-- `GET /v1/tables/{name}/rows` — list rows. Each row includes `_id`.
+- `GET /v1/tables/{name}/rows` — list all rows. Each row includes `_id`.
+- `GET /v1/tables/{name}/rows/page?limit=100&offset=0` — list a page of rows. `limit` defaults to 100 and must be 1–1000; `offset` defaults to 0. Returns `{\"rows\":[...],\"limit\":100,\"offset\":0,\"total\":N}`.
+- Tenant equivalent: `GET /v1/databases/{database}/tables/{table}/rows/page?limit=100&offset=0`.
 - `POST /v1/tables/{name}/rows` — insert a JSON object matching the table columns.
 - `PUT /v1/tables/{name}/rows/{id}` — update fields in a row.
 - `DELETE /v1/tables/{name}/rows/{id}` — delete a row.
