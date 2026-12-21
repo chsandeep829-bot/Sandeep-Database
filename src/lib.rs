@@ -300,13 +300,32 @@ impl Database {
         let q = statement.trim().trim_end_matches(';').trim();
         let upper = q.to_ascii_uppercase();
         if upper.starts_with("SELECT * FROM ") {
-            let table = q[14..].trim();
+            let rest = q[14..].trim();
+            let (table, filter) = if let Some(position) = rest.to_ascii_uppercase().find(" WHERE ") {
+                (&rest[..position], Some(rest[position + 7..].trim()))
+            } else { (rest, None) };
             let t = self.tables.get(table).ok_or_else(|| DbError::Invalid(format!("Unknown table: {table}")))?;
-            let rows: Vec<Value> = t.rows.iter().map(|(id, row)| {
+            let ids: Vec<u64> = if let Some(filter) = filter {
+                let (column, raw_value) = filter.split_once('=')
+                    .ok_or_else(|| DbError::Invalid("Use: SELECT * FROM table WHERE column = JSON_VALUE".into()))?;
+                let column = column.trim();
+                if !t.columns.iter().any(|c| c == column) {
+                    return Err(DbError::Invalid(format!("Unknown column '{column}' in table '{table}'")));
+                }
+                let value: Value = serde_json::from_str(raw_value.trim())
+                    .map_err(|_| DbError::Invalid("WHERE value must be valid JSON (for example: 21 or \"name\")".into()))?;
+                if let Some(index) = t.indexes.get(column) {
+                    let key = serde_json::to_string(&value)?;
+                    index.get(&key).map(|set| set.iter().copied().collect()).unwrap_or_default()
+                } else {
+                    t.rows.iter().filter_map(|(id, row)| (row.get(column) == Some(&value)).then_some(*id)).collect()
+                }
+            } else { t.rows.keys().copied().collect() };
+            let rows: Vec<Value> = ids.into_iter().filter_map(|id| t.rows.get(&id).map(|row| {
                 let mut value = row.clone();
-                if let Some(obj) = value.as_object_mut() { obj.insert("_id".into(), Value::from(*id)); }
+                if let Some(obj) = value.as_object_mut() { obj.insert("_id".into(), Value::from(id)); }
                 value
-            }).collect();
+            })).collect();
             return Ok(serde_json::to_string_pretty(&rows)?);
         }
         if upper.starts_with("INSERT INTO ") {
@@ -350,6 +369,23 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn select_where_uses_equality_index_and_returns_matching_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path().join("select-index.sdb")).unwrap();
+        db.create_table("users", vec!["name".into(), "age".into()]).unwrap();
+        db.insert("users", serde_json::json!({"name":"A","age":20})).unwrap();
+        db.insert("users", serde_json::json!({"name":"B","age":21})).unwrap();
+        db.create_index("users", "age").unwrap();
+        let result: Value = serde_json::from_str(&db.execute("SELECT * FROM users WHERE age = 21").unwrap()).unwrap();
+        assert_eq!(result.as_array().unwrap().len(), 1);
+        assert_eq!(result[0]["name"], "B");
+        assert_eq!(result[0]["_id"], 2);
+        let fallback: Value = serde_json::from_str(&db.execute("SELECT * FROM users WHERE name = \"A\"").unwrap()).unwrap();
+        assert_eq!(fallback.as_array().unwrap().len(), 1);
+        assert_eq!(fallback[0]["age"], 20);
+    }
+
     #[test]
     fn persistent_index_tracks_insert_update_delete_and_replay() {
         let dir = tempfile::tempdir().unwrap();
