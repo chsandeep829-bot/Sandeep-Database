@@ -172,7 +172,8 @@ async fn execute_query(
 
 fn build_router(state: ApiState) -> Router {
     Router::new()
-        .layer(DefaultBodyLimit::max(1024 * 1024))\n        .route("/health", get(health))
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .route("/health", get(health))
         .route("/v1/kv", get(list_values))
         .route("/v1/kv/{key}", get(get_value).put(put_value).delete(delete_value))
         .route("/v1/tables", get(list_tables).post(create_table))
@@ -254,7 +255,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_bodies_over_one_mib_are_rejected() {\n        let (app, _dir) = test_app();\n        let auth = format!("Bearer {}", "t".repeat(48));\n        let body = format!(r#"{{"value":"{}"}}"#, "x".repeat(1024 * 1024));\n        let response = app.oneshot(Request::builder().method("PUT").uri("/v1/kv/large")\n            .header(header::AUTHORIZATION, auth).header(header::CONTENT_TYPE, "application/json")\n            .body(Body::from(body)).unwrap()).await.unwrap();\n        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);\n    }\n\n    #[tokio::test]\n    async fn invalid_token_is_rejected() {
+    async fn request_bodies_over_one_mib_are_rejected() {
+        let (app, _dir) = test_app();
+        let auth = format!("Bearer {}", "t".repeat(48));
+        let body = format!(r#"{{"value":"{}"}}"#, "x".repeat(1024 * 1024));
+        let response = app.oneshot(Request::builder().method("PUT").uri("/v1/kv/large")
+            .header(header::AUTHORIZATION, auth).header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body)).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn invalid_token_is_rejected() {
         let (app, _dir) = test_app();
         let response = app.oneshot(Request::builder().uri("/v1/tables")
             .header(header::AUTHORIZATION, "Bearer wrong").body(Body::empty()).unwrap()).await.unwrap();
