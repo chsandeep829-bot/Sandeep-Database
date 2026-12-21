@@ -57,14 +57,27 @@ impl Database {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() { if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; } }
         if !path.exists() { File::create(&path)?; }
-        let file = File::open(&path)?;
+        // A process can stop while the final append is being written. Only an
+        // unterminated tail is recoverable; complete malformed records remain errors.
+        let contents = std::fs::read(&path)?;
+        let valid_len = if contents.last() == Some(&b'\\n') {
+            contents.len()
+        } else {
+            contents.iter().rposition(|byte| *byte == b'\\n').map(|index| index + 1).unwrap_or(0)
+        };
+        if valid_len != contents.len() {
+            let file = OpenOptions::new().write(true).open(&path)?;
+            file.set_len(valid_len as u64)?;
+            file.sync_all()?;
+        }
+        let text = std::str::from_utf8(&contents[..valid_len])
+            .map_err(|error| DbError::Invalid(format!("Database log is not valid UTF-8: {error}")))?;
         let mut db = Self { path, data: BTreeMap::new(), tables: BTreeMap::new() };
-        for (index, line) in BufReader::new(file).lines().enumerate() {
-            let line = line?;
+        for (index, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 return Err(DbError::Invalid(format!("Corrupt database log at line {}: blank record", index + 1)));
             }
-            let value: Value = serde_json::from_str(&line).map_err(|error| DbError::Invalid(format!("Corrupt database log at line {}: {error}", index + 1)))?;
+            let value: Value = serde_json::from_str(line).map_err(|error| DbError::Invalid(format!("Corrupt database log at line {}: {error}", index + 1)))?;
             let record = if value.get("record").is_some() || value.get("checksum").is_some() {
                 let entry: LogEntry = serde_json::from_value(value).map_err(|error| DbError::Invalid(format!("Corrupt database log at line {}: invalid checksummed entry: {error}", index + 1)))?;
                 entry.verify(index + 1)?
@@ -291,6 +304,24 @@ mod tests {
         assert_eq!(db.table("users").unwrap().rows[&1]["age"], 22);
         assert_eq!(db.execute("DELETE FROM users WHERE id = 1").unwrap(), "Row deleted");
         assert!(db.table("users").unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn recovers_an_unterminated_final_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recover.sdb");
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.set("stable", "yes").unwrap();
+        }
+        let valid_len = std::fs::metadata(&path).unwrap().len();
+        use std::io::Write;
+        OpenOptions::new().append(true).open(&path).unwrap()
+            .write_all(br#"{"op":"set","key":"broken","value":"partial""#).unwrap();
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.get("stable"), Some("yes"));
+        assert_eq!(db.get("broken"), None);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), valid_len);
     }
 
     #[test]
