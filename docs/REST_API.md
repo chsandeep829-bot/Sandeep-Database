@@ -19,14 +19,14 @@ The server also supports separate database files and bearer tokens for key/value
 export SDB_DATABASE_TOKENS="app1=REPLACE_WITH_A_RANDOM_32_CHAR_SECRET,app2=REPLACE_WITH_ANOTHER_RANDOM_32_CHAR_SECRET"
 ```
 
-Tenant files are stored in the `sdb-databases` directory beside the main `--db` file. A tenant token can access only its matching database name. These routes currently provide tenant-isolated key/value operations:
+Tenant files are stored in the `sdb-databases` directory beside the main `--db` file. A tenant token can access only its matching database name. These routes provide tenant-isolated key/value, table, row, and query operations:
 
 - `GET /v1/databases/{database}/kv` — list keys and values.
 - `GET /v1/databases/{database}/kv/{key}` — read a value.
 - `PUT /v1/databases/{database}/kv/{key}` — write `{"value":"text"}`.
 - `DELETE /v1/databases/{database}/kv/{key}` — delete a key.
 
-The original `/v1/kv`, table, row, and query routes remain protected by the administrator `SDB_API_TOKEN` and operate on the main database file. Tenant tokens do not grant access to those administrator routes.
+Tenant table and query routes are:
 
 ## Health
 
@@ -93,4 +93,4 @@ curl -X POST "$SDB_URL/v1/query" \
 
 ## Important current limitations
 
-The engine is a single-process database using one append-only file. The API serializes in-process access through a mutex and has automated HTTP tests for public health, bearer-token enforcement, and table/row operations. Startup recovery discards an unterminated final log record but deliberately fails on malformed complete records. It still uses one global API token and one shared database; it does not provide tenant-level isolation, transactions, SQL filtering/joins/indexes, multi-process locking, per-user API keys, rate limiting, or a production deployment. Keep it behind HTTPS and a trusted reverse proxy, restrict access, and do not use it for important customer data until the remaining controls, crash-recovery testing, and operational monitoring are complete.
+The engine is a single-process database using one append-only file. The API serializes in-process access through a mutex and has automated HTTP tests for public health, bearer-token enforcement, and table/row operations. Startup recovery discards an unterminated final log record but deliberately fails on malformed complete records. Tenant databases have independent files and configured bearer tokens, but tokens are currently supplied as plaintext environment configuration and there is no API for creating, rotating, or revoking them. The engine does not yet provide transactions, SQL filtering/joins/indexes, multi-process locking, rate limiting, or a production deployment. Keep it behind HTTPS and a trusted reverse proxy, restrict access, and do not use it for important customer data until the remaining controls, crash-recovery testing, and operational monitoring are complete.
