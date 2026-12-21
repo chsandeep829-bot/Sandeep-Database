@@ -28,9 +28,11 @@ Tenant files are stored in the `sdb-databases` directory beside the main `--db` 
 
 Tenant table and query routes are:
 
-## Health
+## Health and statistics
 
 - `GET /health` — public liveness check.
+- `GET /v1/stats` — authenticated main-database counts: `key_count`, `table_count`, `row_count`, and `storage_bytes`.
+- `GET /v1/databases/{database}/stats` — the same statistics for an authenticated tenant database, including its database name.
 
 ## Key/value
 
