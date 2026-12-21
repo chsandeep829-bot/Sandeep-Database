@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs::{File, OpenOptions}, io::Write, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io::Write, path::{Path, PathBuf}};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -19,6 +19,7 @@ enum Record {
     CreateTable { name: String, columns: Vec<String> },
     InsertRow { table: String, id: u64, row: Value },
     DeleteRow { table: String, id: u64 },
+    CreateIndex { table: String, column: String },
     UpdateRow { table: String, id: u64, row: Value },
 }
 
@@ -39,6 +40,8 @@ impl LogEntry {
 pub struct Table {
     pub columns: Vec<String>,
     pub rows: BTreeMap<u64, Value>,
+    #[serde(default)]
+    indexes: BTreeMap<String, BTreeMap<String, BTreeSet<u64>>>,
     next_id: u64,
 }
 
@@ -152,13 +155,47 @@ impl Database {
             Record::Set { key, value } => { self.data.insert(key, value); }
             Record::Delete { key } => { self.data.remove(&key); }
             Record::CreateTable { name, columns } => {
-                self.tables.entry(name).or_insert(Table { columns, rows: BTreeMap::new(), next_id: 1 });
+                self.tables.entry(name).or_insert(Table { columns, rows: BTreeMap::new(), indexes: BTreeMap::new(), next_id: 1 });
             }
             Record::InsertRow { table, id, row } => {
-                if let Some(t) = self.tables.get_mut(&table) { t.rows.insert(id, row); t.next_id = t.next_id.max(id.saturating_add(1)); }
+                if let Some(t) = self.tables.get_mut(&table) {
+                    for (column, buckets) in t.indexes.iter_mut() {
+                        if let Some(value) = row.get(column) {
+                            if let Ok(key) = serde_json::to_string(value) { buckets.entry(key).or_default().insert(id); }
+                        }
+                    }
+                    t.rows.insert(id, row); t.next_id = t.next_id.max(id.saturating_add(1));
+                }
             }
-            Record::DeleteRow { table, id } => { if let Some(t) = self.tables.get_mut(&table) { t.rows.remove(&id); } }
-            Record::UpdateRow { table, id, row } => { if let Some(t) = self.tables.get_mut(&table) { if t.rows.contains_key(&id) { t.rows.insert(id, row); } } }
+            Record::DeleteRow { table, id } => { if let Some(t) = self.tables.get_mut(&table) {
+                if let Some(old) = t.rows.remove(&id) {
+                    for (column, buckets) in t.indexes.iter_mut() {
+                        if let Some(value) = old.get(column) { if let Ok(key) = serde_json::to_string(value) {
+                            if let Some(ids) = buckets.get_mut(&key) { ids.remove(&id); if ids.is_empty() { buckets.remove(&key); } }
+                        }}
+                    }
+                }
+            }}
+            Record::CreateIndex { table, column } => { if let Some(t) = self.tables.get_mut(&table) {
+                if !t.indexes.contains_key(&column) {
+                    let mut buckets: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+                    for (id, row) in &t.rows { if let Some(value) = row.get(&column) {
+                        if let Ok(key) = serde_json::to_string(value) { buckets.entry(key).or_default().insert(*id); }
+                    }}
+                    t.indexes.insert(column, buckets);
+                }
+            }}
+            Record::UpdateRow { table, id, row } => { if let Some(t) = self.tables.get_mut(&table) {
+                if let Some(old) = t.rows.get(&id).cloned() {
+                    for (column, buckets) in t.indexes.iter_mut() {
+                        if let Some(value) = old.get(column) { if let Ok(key) = serde_json::to_string(value) {
+                            if let Some(ids) = buckets.get_mut(&key) { ids.remove(&id); if ids.is_empty() { buckets.remove(&key); } }
+                        }}
+                        if let Some(value) = row.get(column) { if let Ok(key) = serde_json::to_string(value) { buckets.entry(key).or_default().insert(id); } }
+                    }
+                    t.rows.insert(id, row);
+                }
+            }}
         }
     }
 
@@ -203,6 +240,26 @@ impl Database {
             if c.trim().is_empty() || !unique.insert(c) { return Err(DbError::Invalid("Column names must be non-empty and unique".into())); }
         }
         self.append(Record::CreateTable { name, columns })
+    }
+
+    /// Create a persistent equality index for an existing table column.
+    pub fn create_index(&mut self, table: &str, column: &str) -> Result<(), DbError> {
+        let t = self.tables.get(table).ok_or_else(|| DbError::Invalid(format!("Unknown table: {table}")))?;
+        if !t.columns.iter().any(|c| c == column) {
+            return Err(DbError::Invalid(format!("Unknown column '{column}' in table '{table}'")));
+        }
+        if t.indexes.contains_key(column) {
+            return Err(DbError::Invalid(format!("Index already exists on {table}.{column}")));
+        }
+        self.append(Record::CreateIndex { table: table.to_owned(), column: column.to_owned() })
+    }
+
+    /// Return row IDs matching an indexed column value, in ascending ID order.
+    pub fn lookup_index(&self, table: &str, column: &str, value: &Value) -> Result<Vec<u64>, DbError> {
+        let t = self.tables.get(table).ok_or_else(|| DbError::Invalid(format!("Unknown table: {table}")))?;
+        let index = t.indexes.get(column).ok_or_else(|| DbError::Invalid(format!("No index on {table}.{column}")))?;
+        let key = serde_json::to_string(value)?;
+        Ok(index.get(&key).map(|ids| ids.iter().copied().collect()).unwrap_or_default())
     }
 
     pub fn table_names(&self) -> impl Iterator<Item = &str> { self.tables.keys().map(String::as_str) }
@@ -293,6 +350,27 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_index_tracks_insert_update_delete_and_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sdb");
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.create_table("users", vec!["name".into(), "age".into()]).unwrap();
+            db.insert("users", serde_json::json!({"name":"A","age":20})).unwrap();
+            db.insert("users", serde_json::json!({"name":"B","age":20})).unwrap();
+            db.create_index("users", "age").unwrap();
+            assert_eq!(db.lookup_index("users", "age", &Value::from(20)).unwrap(), vec![1,2]);
+            db.update_row("users", 1, serde_json::json!({"age":21})).unwrap();
+            assert_eq!(db.lookup_index("users", "age", &Value::from(20)).unwrap(), vec![2]);
+            assert_eq!(db.lookup_index("users", "age", &Value::from(21)).unwrap(), vec![1]);
+            db.delete_row("users", 2).unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.lookup_index("users", "age", &Value::from(20)).unwrap(), Vec::<u64>::new());
+        assert_eq!(db.lookup_index("users", "age", &Value::from(21)).unwrap(), vec![1]);
+    }
+
     #[test]
     fn persists_and_replays_values() {
         let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("test.sdb");
