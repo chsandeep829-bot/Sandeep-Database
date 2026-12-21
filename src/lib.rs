@@ -13,6 +13,7 @@ pub enum TransactionOperation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Record {
+    Snapshot { data: BTreeMap<String, String>, tables: BTreeMap<String, Table> },
     Transaction { operations: Vec<TransactionOperation> },
     Set { key: String, value: String },
     Delete { key: String },
@@ -177,6 +178,7 @@ impl Database {
 
     fn apply(&mut self, record: Record) {
         match record {
+            Record::Snapshot { data, tables } => { self.data = data; self.tables = tables; }
             Record::Transaction { operations } => {
                 for operation in operations {
                     match operation {
@@ -293,6 +295,37 @@ impl Database {
         let index = t.indexes.get(column).ok_or_else(|| DbError::Invalid(format!("No index on {table}.{column}")))?;
         let key = serde_json::to_string(value)?;
         Ok(index.get(&key).map(|ids| ids.iter().copied().collect()).unwrap_or_default())
+    }
+
+    /// Rewrite the operation log as one checksummed snapshot of current state.
+    /// The replacement is staged and synced before an atomic rename.
+    pub fn compact(&mut self) -> Result<(), DbError> {
+        static NEXT_COMPACT_ID: AtomicU64 = AtomicU64::new(1);
+        let parent = self.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let (temp, mut file) = loop {
+            let id = NEXT_COMPACT_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".sdb-compact-{}-{id}.tmp", std::process::id()));
+            match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                Ok(file) => break (candidate, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let result = (|| -> Result<(), DbError> {
+            let record = Record::Snapshot { data: self.data.clone(), tables: self.tables.clone() };
+            let entry = LogEntry::new(&record)?;
+            serde_json::to_writer(&mut file, &entry)?;
+            file.write_all(b"\\n")?;
+            file.sync_all()?;
+            drop(file);
+            // Validate the exact staged file before replacing the active log.
+            let _validated = Database::open(&temp)?;
+            std::fs::rename(&temp, &self.path)?;
+            File::open(parent)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() { let _ = std::fs::remove_file(&temp); }
+        result
     }
 
     /// Return logical record counts and the current on-disk log size.
@@ -620,6 +653,33 @@ mod tests {
         std::fs::write(&path, "{\"op\":\"set\",\"key\":\"legacy\",\"value\":\"works\"}\n").unwrap();
         let db = Database::open(&path).unwrap();
         assert_eq!(db.get("legacy"), Some("works"));
+    }
+
+    #[test]
+    fn compaction_preserves_state_and_reduces_log_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("compact.sdb");
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.set("owner", "Sandeep").unwrap();
+            db.set("temporary", "old").unwrap();
+            db.delete("temporary").unwrap();
+            db.create_table("users", vec!["name".into(), "age".into()]).unwrap();
+            db.insert("users", serde_json::json!({"name":"A","age":20})).unwrap();
+            db.insert("users", serde_json::json!({"name":"B","age":21})).unwrap();
+            db.create_index("users", "age").unwrap();
+            db.update_row("users", 1, serde_json::json!({"age":22})).unwrap();
+            db.delete_row("users", 2).unwrap();
+            let before = db.stats().unwrap().storage_bytes;
+            db.compact().unwrap();
+            let after = db.stats().unwrap().storage_bytes;
+            assert!(after < before, "compaction should reduce log size: before={before}, after={after}");
+        }
+        let mut db = Database::open(&path).unwrap();
+        assert_eq!(db.get("owner"), Some("Sandeep"));
+        assert_eq!(db.get("temporary"), None);
+        assert_eq!(db.lookup_index("users", "age", &Value::from(22)).unwrap(), vec![1]);
+        assert_eq!(db.insert("users", serde_json::json!({"name":"C","age":23})).unwrap(), 3);
     }
 
 }
