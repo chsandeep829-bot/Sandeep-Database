@@ -172,7 +172,6 @@ async fn execute_query(
 
 fn build_router(state: ApiState) -> Router {
     Router::new()
-        .layer(DefaultBodyLimit::max(1024 * 1024))
         .route("/health", get(health))
         .route("/v1/kv", get(list_values))
         .route("/v1/kv/{key}", get(get_value).put(put_value).delete(delete_value))
@@ -181,6 +180,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/tables/{name}/rows", get(list_rows).post(insert_row))
         .route("/v1/tables/{name}/rows/{id}", put(update_row).delete(delete_row))
         .route("/v1/query", axum::routing::post(execute_query))
+        .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(state)
 }
 
