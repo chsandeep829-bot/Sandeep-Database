@@ -12,7 +12,8 @@ Sandeep Database is an independent persistent database engine written in Rust. T
 - Persistent tables and JSON-object rows with automatic row IDs
 - Column validation for inserts and updates
 - Initial SDBQL subset: SELECT, JSON INSERT, JSON UPDATE, DELETE by row ID
-- File backup and validated restore
+- File backup and validated restore with unique staging and durability syncs
+- Authenticated database statistics for key, table, row, and storage-byte counts
 - Authenticated Rust/Axum HTTP API
 - Isolated per-database files with independent bearer tokens configured through `SDB_DATABASE_TOKENS`
 - Tenant-isolated table, row, query, and key/value APIs
@@ -37,7 +38,7 @@ export SDB_API_TOKEN="$(openssl rand -hex 32)"
 cargo run --release -- --db ./sandeep.db serve --bind 127.0.0.1:8787
 ```
 
-The service exposes health, key/value, table, row, and query routes. See [REST API documentation](docs/REST_API.md).
+The service exposes health, authenticated statistics, key/value, table, row, and query routes. See [REST API documentation](docs/REST_API.md).
 
 ## CLI examples
 
