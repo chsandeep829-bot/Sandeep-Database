@@ -1,5 +1,5 @@
 use axum::{
-    extract::{DefaultBodyLimit, Path as AxumPath, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, put},
     Json, Router,
@@ -21,6 +21,18 @@ struct ApiState {
 
 #[derive(Deserialize)]
 struct PutValue { value: String }
+
+#[derive(Deserialize)]
+struct PageParams { limit: Option<usize>, offset: Option<usize> }
+
+fn page_bounds(params: &PageParams) -> Result<(usize, usize), ApiError> {
+    let limit = params.limit.unwrap_or(100);
+    let offset = params.offset.unwrap_or(0);
+    if limit == 0 || limit > 1000 {
+        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 1000"));
+    }
+    Ok((limit, offset))
+}
 
 #[derive(Deserialize)]
 struct CreateTableBody { name: String, columns: Vec<String> }
@@ -146,6 +158,23 @@ async fn list_rows(
     Ok(Json(rows))
 }
 
+async fn list_rows_page(
+    State(state): State<ApiState>, headers: HeaderMap, AxumPath(name): AxumPath<String>,
+    Query(params): Query<PageParams>,
+) -> Result<Json<Value>, ApiError> {
+    require_auth(&headers, &state)?;
+    let (limit, offset) = page_bounds(&params)?;
+    let db = lock_db(&state)?;
+    let table = db.table(&name).ok_or_else(|| error(StatusCode::NOT_FOUND, "Table not found"))?;
+    let total = table.rows.len();
+    let rows: Vec<Value> = table.rows.iter().skip(offset).take(limit).map(|(id, row)| {
+        let mut value = row.clone();
+        if let Some(object) = value.as_object_mut() { object.insert("_id".into(), Value::from(*id)); }
+        value
+    }).collect();
+    Ok(Json(json!({"rows":rows,"limit":limit,"offset":offset,"total":total})))
+}
+
 async fn insert_row(
     State(state): State<ApiState>, headers: HeaderMap, AxumPath(name): AxumPath<String>,
     Json(row): Json<Value>,
@@ -255,6 +284,21 @@ async fn tenant_rows(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t)):AxumPa
     let table=db.table(&t).ok_or_else(||error(StatusCode::NOT_FOUND,"Table not found"))?;
     Ok(Json(table.rows.iter().map(|(id,row)|{let mut v=row.clone();if let Some(o)=v.as_object_mut(){o.insert("_id".into(),Value::from(*id));}v}).collect()))
 }
+async fn tenant_rows_page(
+    State(s): State<ApiState>, h: HeaderMap, AxumPath((n,t)): AxumPath<(String,String)>,
+    Query(params): Query<PageParams>,
+) -> Result<Json<Value>,ApiError> {
+    let (limit,offset)=page_bounds(&params)?;
+    let db=tenant_db(&s,&n,&h)?;
+    let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    let table=db.table(&t).ok_or_else(||error(StatusCode::NOT_FOUND,"Table not found"))?;
+    let total=table.rows.len();
+    let rows:Vec<Value>=table.rows.iter().skip(offset).take(limit).map(|(id,row)|{
+        let mut v=row.clone();if let Some(o)=v.as_object_mut(){o.insert("_id".into(),Value::from(*id));}v
+    }).collect();
+    Ok(Json(json!({"rows":rows,"limit":limit,"offset":offset,"total":total})))
+}
+
 async fn tenant_insert_row(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t)):AxumPath<(String,String)>,Json(row):Json<Value>)->Result<(StatusCode,Json<Value>),ApiError>{
     let id=tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.insert(&t,row).map_err(db_error)?;
     Ok((StatusCode::CREATED,Json(json!({"id":id,"table":t}))))
@@ -295,6 +339,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/tables", get(list_tables).post(create_table))
         .route("/v1/tables/{name}", get(get_table))
         .route("/v1/tables/{name}/rows", get(list_rows).post(insert_row))
+        .route("/v1/tables/{name}/rows/page", get(list_rows_page))
         .route("/v1/tables/{name}/rows/{id}", put(update_row).delete(delete_row))
         .route("/v1/tables/{name}/indexes", axum::routing::post(create_index))
         .route("/v1/tables/{name}/indexes/{column}/lookup", axum::routing::post(lookup_index))
@@ -305,6 +350,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/databases/{database}/tables", get(tenant_tables).post(tenant_create_table))
         .route("/v1/databases/{database}/tables/{table}", get(tenant_get_table))
         .route("/v1/databases/{database}/tables/{table}/rows", get(tenant_rows).post(tenant_insert_row))
+        .route("/v1/databases/{database}/tables/{table}/rows/page", get(tenant_rows_page))
         .route("/v1/databases/{database}/tables/{table}/rows/{id}", put(tenant_update_row).delete(tenant_delete_row))
         .route("/v1/databases/{database}/tables/{table}/indexes", axum::routing::post(tenant_create_index))
         .route("/v1/databases/{database}/tables/{table}/indexes/{column}/lookup", axum::routing::post(tenant_lookup_index))
