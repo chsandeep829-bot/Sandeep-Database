@@ -5,7 +5,15 @@ use std::{collections::BTreeMap, fs::{File, OpenOptions}, io::Write, path::{Path
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+pub enum TransactionOperation {
+    Set { key: String, value: String },
+    Delete { key: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 enum Record {
+    Transaction { operations: Vec<TransactionOperation> },
     Set { key: String, value: String },
     Delete { key: String },
     CreateTable { name: String, columns: Vec<String> },
@@ -133,6 +141,14 @@ impl Database {
 
     fn apply(&mut self, record: Record) {
         match record {
+            Record::Transaction { operations } => {
+                for operation in operations {
+                    match operation {
+                        TransactionOperation::Set { key, value } => { self.data.insert(key, value); }
+                        TransactionOperation::Delete { key } => { self.data.remove(&key); }
+                    }
+                }
+            }
             Record::Set { key, value } => { self.data.insert(key, value); }
             Record::Delete { key } => { self.data.remove(&key); }
             Record::CreateTable { name, columns } => {
@@ -154,6 +170,14 @@ impl Database {
         file.sync_data()?;
         self.apply(record);
         Ok(())
+    }
+
+    /// Apply a batch of key/value mutations as one checksummed log record.
+    /// Recovery replays the entire batch or none of it.
+    pub fn transaction(&mut self, operations: Vec<TransactionOperation>) -> Result<(), DbError> {
+        if operations.is_empty() { return Err(DbError::Invalid("Transaction must contain at least one operation".into())); }
+        if operations.len() > 1000 { return Err(DbError::Invalid("Transaction cannot contain more than 1000 operations".into())); }
+        self.append(Record::Transaction { operations })
     }
 
     pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) -> Result<(), DbError> {
@@ -291,6 +315,35 @@ mod tests {
         assert!(db.create_table("users", vec!["name".into()]).is_err());
         assert!(db.insert("users", serde_json::json!({"wrong":"x"})).is_err());
     }
+    #[test]
+    fn key_value_transaction_commits_as_one_replayable_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transaction.sdb");
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.set("old", "before").unwrap();
+            db.transaction(vec![
+                TransactionOperation::Set { key: "old".into(), value: "after".into() },
+                TransactionOperation::Set { key: "new".into(), value: "created".into() },
+                TransactionOperation::Delete { key: "remove".into() },
+            ]).unwrap();
+            assert_eq!(db.get("old"), Some("after"));
+            assert_eq!(db.get("new"), Some("created"));
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.get("old"), Some("after"));
+        assert_eq!(db.get("new"), Some("created"));
+    }
+
+    #[test]
+    fn rejects_empty_or_oversized_transactions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path().join("transaction-limits.sdb")).unwrap();
+        assert!(db.transaction(vec![]).is_err());
+        let ops = (0..1001).map(|i| TransactionOperation::Set { key: format!("k{i}"), value: "v".into() }).collect();
+        assert!(db.transaction(ops).is_err());
+    }
+
     #[test]
     fn deletes_values() {
         let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("test.sdb");
