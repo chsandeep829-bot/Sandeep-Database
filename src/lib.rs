@@ -60,10 +60,10 @@ impl Database {
         // A process can stop while the final append is being written. Only an
         // unterminated tail is recoverable; complete malformed records remain errors.
         let contents = std::fs::read(&path)?;
-        let valid_len = if contents.last() == Some(&b'\\n') {
+        let valid_len = if contents.last() == Some(&10) {
             contents.len()
         } else {
-            contents.iter().rposition(|byte| *byte == b'\\n').map(|index| index + 1).unwrap_or(0)
+            contents.iter().rposition(|byte| *byte == 10).map(|index| index + 1).unwrap_or(0)
         };
         if valid_len != contents.len() {
             let file = OpenOptions::new().write(true).open(&path)?;
