@@ -7,6 +7,7 @@ Sandeep Database is an independent persistent database engine written in Rust. T
 - Persistent append-only JSON-lines database file
 - SHA-256 checksums on new log records, checked on startup
 - Backward-compatible replay of legacy log records
+- Startup recovery truncates an incomplete final append while rejecting corruption in complete records
 - Persistent key/value operations: set, get, delete, list
 - Persistent tables and JSON-object rows with automatic row IDs
 - Column validation for inserts and updates
