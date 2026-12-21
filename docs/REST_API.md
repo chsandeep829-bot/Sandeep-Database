@@ -9,7 +9,7 @@ Authorization: Bearer YOUR_SDB_API_TOKEN
 Content-Type: application/json
 ```
 
-The API rejects request bodies larger than 1 MiB with HTTP `413 Payload Too Large`.
+The API rejects request bodies larger than 25 MiB with HTTP `413 Payload Too Large`.
 
 ## Health
 
