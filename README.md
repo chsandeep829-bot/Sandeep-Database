@@ -13,6 +13,7 @@ Sandeep Database is an independent persistent database engine written in Rust. T
 - Column validation for inserts and updates
 - Initial SDBQL subset: SELECT, JSON INSERT, JSON UPDATE, DELETE by row ID
 - File backup and validated restore with unique staging and durability syncs
+- Atomic log compaction into a checksummed snapshot, preserving keys, tables, row IDs, and indexes
 - Authenticated database statistics for key, table, row, and storage-byte counts
 - Authenticated Rust/Axum HTTP API
 - Isolated per-database files with independent bearer tokens configured through `SDB_DATABASE_TOKENS`
@@ -51,6 +52,7 @@ cargo run -- --db ./sandeep.db select users
 cargo run -- --db ./sandeep.db tables
 cargo run -- --db ./sandeep.db backup ./sandeep-backup.sdb
 cargo run -- --db ./sandeep.db verify
+cargo run -- --db ./sandeep.db compact
 ```
 
 ## Hosting
@@ -62,7 +64,7 @@ The database file must live on persistent storage. Termux on a phone is suitable
 
 ## Current limitations
 
-This is an early single-process engine, not production-ready. Tenant-isolated databases support key/value, tables, rows, queries, and key/value transactions through `/v1/databases/{database}/...`, with separate tokens configured by `SDB_DATABASE_TOKENS`. The main database routes use the administrator bearer token from `SDB_API_TOKEN`. Token hashing/rotation, table/row transactions, SQL filtering/joins/order-by, indexes, multi-process locking, encryption at rest, rate limiting, and automatic log compaction are not implemented. Protect it and use HTTPS. SHA-256 checksums detect accidental corruption, not deliberate tampering by an attacker.
+This is an early single-process engine, not production-ready. Tenant-isolated databases support key/value, tables, rows, queries, and key/value transactions through `/v1/databases/{database}/...`, with separate tokens configured by `SDB_DATABASE_TOKENS`. The main database routes use the administrator bearer token from `SDB_API_TOKEN`. Token hashing/rotation, table/row transactions, SQL filtering/joins/order-by, indexes, multi-process locking, encryption at rest, rate limiting, and automatic background log compaction is not implemented; run `sdb compact` (or `cargo run -- compact`) to compact manually. Protect it and use HTTPS. SHA-256 checksums detect accidental corruption, not deliberate tampering by an attacker.
 
 ## Sandeep Storage integration
 
