@@ -24,6 +24,7 @@ enum Command {
     Backup { destination: String },
     Restore { source: String },
     Verify,
+    Compact,
     Serve { #[arg(long, default_value = "0.0.0.0:8787")] bind: String },
 }
 #[tokio::main]
@@ -50,6 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Backup { destination } => { db.backup_to(destination)?; println!("Backup created"); }
         Command::Restore { source } => { drop(db); Database::restore_from(source, &args.db)?; println!("Database restored"); }
         Command::Verify => println!("Database integrity OK"),
+        Command::Compact => { db.compact()?; println!("Database compacted"); },
         Command::Serve { .. } => unreachable!(),
     }
     Ok(())
