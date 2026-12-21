@@ -84,6 +84,19 @@ async fn health() -> Json<Value> {
     Json(json!({ "service": "Sandeep Database", "status": "online", "engine": "SDB" }))
 }
 
+async fn database_stats(State(state): State<ApiState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require_auth(&headers, &state)?;
+    let stats = lock_db(&state)?.stats().map_err(db_error)?;
+    Ok(Json(json!({"key_count":stats.key_count,"table_count":stats.table_count,"row_count":stats.row_count,"storage_bytes":stats.storage_bytes})))
+}
+
+async fn tenant_database_stats(State(state): State<ApiState>, headers: HeaderMap, AxumPath(name): AxumPath<String>) -> Result<Json<Value>, ApiError> {
+    let db = tenant_db(&state, &name, &headers)?;
+    let db = db.lock().map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Database lock poisoned"))?;
+    let stats = db.stats().map_err(db_error)?;
+    Ok(Json(json!({"database":name,"key_count":stats.key_count,"table_count":stats.table_count,"row_count":stats.row_count,"storage_bytes":stats.storage_bytes})))
+}
+
 async fn get_value(
     State(state): State<ApiState>, headers: HeaderMap, AxumPath(key): AxumPath<String>,
 ) -> Result<Json<ValueResponse>, ApiError> {
@@ -362,6 +375,7 @@ async fn tenant_transaction(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):Axu
 fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/v1/stats", get(database_stats))
         .route("/v1/kv", get(list_values))
         .route("/v1/kv/page", get(list_values_page))
         .route("/v1/kv/{key}", get(get_value).put(put_value).delete(delete_value))
@@ -374,6 +388,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/tables/{name}/indexes/{column}/lookup", axum::routing::post(lookup_index))
         .route("/v1/query", axum::routing::post(execute_query))
         .route("/v1/transaction", axum::routing::post(execute_transaction))
+        .route("/v1/databases/{database}/stats", get(tenant_database_stats))
         .route("/v1/databases/{database}/kv", get(tenant_list))
         .route("/v1/databases/{database}/kv/page", get(tenant_list_page))
         .route("/v1/databases/{database}/kv/{key}", get(tenant_get).put(tenant_put).delete(tenant_delete))
@@ -436,6 +451,21 @@ mod tests {
         assert_eq!(health.status(), StatusCode::OK);
         let protected = app.oneshot(Request::builder().uri("/v1/kv").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(protected.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn authenticated_stats_report_counts() {
+        let (app, _dir) = test_app();
+        let auth = format!("Bearer {}", "t".repeat(48));
+        let response = app.clone().oneshot(Request::builder().uri("/v1/stats")
+            .header(header::AUTHORIZATION, &auth).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let stats: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(stats["key_count"], 0);
+        assert_eq!(stats["table_count"], 0);
+        assert_eq!(stats["row_count"], 0);
+        assert!(stats["storage_bytes"].as_u64().is_some());
     }
 
     #[tokio::test]
