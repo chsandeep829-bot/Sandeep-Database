@@ -315,7 +315,7 @@ impl Database {
             let record = Record::Snapshot { data: self.data.clone(), tables: self.tables.clone() };
             let entry = LogEntry::new(&record)?;
             serde_json::to_writer(&mut file, &entry)?;
-            file.write_all(b"\\n")?;
+            file.write_all(b"\n")?;
             file.sync_all()?;
             drop(file);
             // Validate the exact staged file before replacing the active log.
