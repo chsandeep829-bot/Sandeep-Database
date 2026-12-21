@@ -35,6 +35,8 @@ Tenant table and query routes are:
 ## Key/value
 
 - `GET /v1/kv` — list all key/value entries.
+- `GET /v1/kv/page?limit=100&offset=0&prefix=user:` — return a page of key/value entries, optionally filtered by key prefix. `limit` must be 1–1000; the response includes `items`, `total`, `limit`, `offset`, and `prefix`.
+- Tenant equivalent: `GET /v1/databases/{database}/kv/page?limit=100&offset=0&prefix=user:`.
 - `GET /v1/kv/{key}` — read one value.
 - `PUT /v1/kv/{key}` — write `{"value":"text"}`.
 - `DELETE /v1/kv/{key}` — delete a key.
