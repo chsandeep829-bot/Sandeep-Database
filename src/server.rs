@@ -470,6 +470,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn key_value_pagination_filters_prefix_and_returns_page_metadata() {
+        let (app, _dir) = test_app();
+        let auth = format!("Bearer {}", "t".repeat(48));
+        for (key,value) in [("user:1","A"),("user:2","B"),("system:1","C")] {
+            let response = app.clone().oneshot(Request::builder().method("PUT").uri(format!("/v1/kv/{key}"))
+                .header(header::AUTHORIZATION, &auth).header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"value":"{value}"}}"#))).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+        let response = app.oneshot(Request::builder().uri("/v1/kv/page?prefix=user%3A&limit=1&offset=1")
+            .header(header::AUTHORIZATION, auth).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let result: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["total"], 2);
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["items"][0]["key"], "user:2");
+        assert_eq!(result["prefix"], "user:");
+    }
+
+    #[tokio::test]
     async fn row_pagination_returns_correct_page_and_rejects_invalid_limit() {
         let (app, _dir) = test_app();
         let auth = format!("Bearer {}", "t".repeat(48));
