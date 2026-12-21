@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io::Write, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -133,13 +133,38 @@ impl Database {
         if let Some(parent) = destination.parent() {
             if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; }
         }
-        let temp = destination.with_extension("sdb-restore-tmp");
-        std::fs::copy(backup, &temp)?;
-        File::open(&temp)?.sync_all()?;
-        // Validate the staged bytes as well before replacing the destination.
-        let _staged = Database::open(&temp)?;
-        std::fs::rename(&temp, destination)?;
-        Ok(())
+        // Use an exclusive, process-unique staging file so concurrent restore
+        // attempts cannot overwrite each other's temporary data.
+        static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
+        let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let (temp, mut staged_file) = loop {
+            let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(
+                ".sdb-restore-{}-{id}.tmp",
+                std::process::id()
+            ));
+            match OpenOptions::new().write(true).read(true).create_new(true).open(&candidate) {
+                Ok(file) => break (candidate, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let stage_result = (|| -> Result<(), DbError> {
+            let mut source = File::open(backup)?;
+            std::io::copy(&mut source, &mut staged_file)?;
+            staged_file.sync_all()?;
+            drop(staged_file);
+            // Validate the staged bytes as well before replacing the destination.
+            let _staged = Database::open(&temp)?;
+            std::fs::rename(&temp, destination)?;
+            // Persist the directory entry update where the platform supports it.
+            File::open(parent)?.sync_all()?;
+            Ok(())
+        })();
+        if stage_result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        stage_result
     }
 
     fn apply(&mut self, record: Record) {
