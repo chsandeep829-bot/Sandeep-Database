@@ -49,9 +49,23 @@ Tenant table and query routes are:
 - `PUT /v1/tables/{name}/rows/{id}` — update fields in a row.
 - `DELETE /v1/tables/{name}/rows/{id}` — delete a row.
 
+## Transactions
+
+A transaction request uses an `operations` array. Each operation is either a set operation (`op`, `key`, `value`) or a delete operation (`op`, `key`). The full batch is stored as one checksummed append-only record, so startup replay applies the batch as a unit. Empty batches and batches over 1000 operations are rejected. This initial transaction API covers key/value mutations only; it does not yet combine table and row mutations.
+
+Example:
+
+```bash
+curl -X POST "$SDB_URL/v1/transaction" \
+  -H "Authorization: Bearer $SDB_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"operations":[{"op":"set","key":"name","value":"Sandeep"},{"op":"delete","key":"old"}]}'
+```
+
 ## Query
 
 - `POST /v1/query` — execute the supported SDBQL subset with `{"statement":"SELECT * FROM users"}`.
+- `POST /v1/transaction` — atomically apply up to 1000 key/value operations in one checksummed log record.
 
 Current SDBQL supports `SELECT * FROM table`, JSON-based `INSERT`, JSON-based `UPDATE ... WHERE id = N`, and `DELETE ... WHERE id = N`. It is not a full SQL implementation yet.
 
@@ -93,4 +107,4 @@ curl -X POST "$SDB_URL/v1/query" \
 
 ## Important current limitations
 
-The engine is a single-process database using one append-only file. The API serializes in-process access through a mutex and has automated HTTP tests for public health, bearer-token enforcement, and table/row operations. Startup recovery discards an unterminated final log record but deliberately fails on malformed complete records. Tenant databases have independent files and configured bearer tokens, but tokens are currently supplied as plaintext environment configuration and there is no API for creating, rotating, or revoking them. The engine does not yet provide transactions, SQL filtering/joins/indexes, multi-process locking, rate limiting, or a production deployment. Keep it behind HTTPS and a trusted reverse proxy, restrict access, and do not use it for important customer data until the remaining controls, crash-recovery testing, and operational monitoring are complete.
+The engine is a single-process database using append-only files. The API serializes in-process access through mutexes. Startup recovery discards an unterminated final log record but deliberately fails on malformed complete records. Tenant databases have independent files and configured bearer tokens, but tokens are currently supplied as plaintext environment configuration and there is no API for creating, rotating, or revoking them. Transactions currently cover key/value operations only. The engine does not yet provide SQL filtering/joins/indexes, multi-process locking, rate limiting, or a production deployment. Keep it behind HTTPS and a trusted reverse proxy, restrict access, and do not use it for important customer data until the remaining controls, crash-recovery testing, and operational monitoring are complete.
