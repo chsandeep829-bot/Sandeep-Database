@@ -13,7 +13,7 @@ Sandeep Database is an independent persistent database engine written in Rust. T
 - Initial SDBQL subset: SELECT, JSON INSERT, JSON UPDATE, DELETE by row ID
 - File backup and validated restore
 - Authenticated Rust/Axum HTTP API
-- Rust unit tests and GitHub Actions CI
+- Rust unit tests, HTTP API integration tests, and GitHub Actions CI
 
 ## Build and test
 
@@ -65,7 +65,7 @@ Sandeep Storage is not yet implemented in this repository. The intended design s
 
 ## Roadmap
 
-1. HTTP API integration tests and stronger API-key management
+1. Stronger API-key management and tenant isolation
 2. Multi-process-safe storage and transaction support
 3. Log compaction and recovery improvements
 4. Expanded SDBQL, filtering, ordering, and indexes
