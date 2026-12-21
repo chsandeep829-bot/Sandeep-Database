@@ -111,6 +111,12 @@ impl Database {
         if backup == destination {
             return Err(DbError::Invalid("Backup source and database destination must differ".into()));
         }
+        // Backups must be complete snapshots; unlike live startup recovery,
+        // restore must never silently discard an incomplete final record.
+        let backup_bytes = std::fs::read(backup)?;
+        if !backup_bytes.is_empty() && backup_bytes.last() != Some(&10) {
+            return Err(DbError::Invalid("Backup is incomplete: final log record is not newline-terminated".into()));
+        }
         // Refuse to overwrite a database with an invalid backup.
         let _validated = Database::open(backup)?;
         if let Some(parent) = destination.parent() {
