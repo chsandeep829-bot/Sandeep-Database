@@ -206,6 +206,38 @@ async fn tenant_list(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<S
     Ok(Json(db.list().map(|(k,v)|ValueResponse{key:k.into(),value:v.into()}).collect()))
 }
 
+async fn tenant_tables(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<String>)->Result<Json<Vec<String>>,ApiError>{
+    let db=tenant_db(&s,&n,&h)?;let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    Ok(Json(db.table_names().map(str::to_owned).collect()))
+}
+async fn tenant_create_table(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<String>,Json(b):Json<CreateTableBody>)->Result<(StatusCode,Json<Value>),ApiError>{
+    tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.create_table(b.name.clone(),b.columns).map_err(db_error)?;
+    Ok((StatusCode::CREATED,Json(json!({"name":b.name,"created":true}))))
+}
+async fn tenant_get_table(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t)):AxumPath<(String,String)>)->Result<Json<Table>,ApiError>{
+    let db=tenant_db(&s,&n,&h)?;let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    db.table(&t).cloned().map(Json).ok_or_else(||error(StatusCode::NOT_FOUND,"Table not found"))
+}
+async fn tenant_rows(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t)):AxumPath<(String,String)>)->Result<Json<Vec<Value>>,ApiError>{
+    let db=tenant_db(&s,&n,&h)?;let db=db.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?;
+    let table=db.table(&t).ok_or_else(||error(StatusCode::NOT_FOUND,"Table not found"))?;
+    Ok(Json(table.rows.iter().map(|(id,row)|{let mut v=row.clone();if let Some(o)=v.as_object_mut(){o.insert("_id".into(),Value::from(*id));}v}).collect()))
+}
+async fn tenant_insert_row(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t)):AxumPath<(String,String)>,Json(row):Json<Value>)->Result<(StatusCode,Json<Value>),ApiError>{
+    let id=tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.insert(&t,row).map_err(db_error)?;
+    Ok((StatusCode::CREATED,Json(json!({"id":id,"table":t}))))
+}
+async fn tenant_update_row(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t,id)):AxumPath<(String,String,u64)>,Json(changes):Json<Value>)->Result<Json<Value>,ApiError>{
+    if tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.update_row(&t,id,changes).map_err(db_error)?{Ok(Json(json!({"updated":true,"id":id})))}else{Err(error(StatusCode::NOT_FOUND,"Row not found"))}
+}
+async fn tenant_delete_row(State(s):State<ApiState>,h:HeaderMap,AxumPath((n,t,id)):AxumPath<(String,String,u64)>)->Result<StatusCode,ApiError>{
+    if tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.delete_row(&t,id).map_err(db_error)?{Ok(StatusCode::NO_CONTENT)}else{Err(error(StatusCode::NOT_FOUND,"Row not found"))}
+}
+async fn tenant_query(State(s):State<ApiState>,h:HeaderMap,AxumPath(n):AxumPath<String>,Json(b):Json<QueryBody>)->Result<Json<Value>,ApiError>{
+    let result=tenant_db(&s,&n,&h)?.lock().map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Database lock poisoned"))?.execute(&b.statement).map_err(db_error)?;
+    Ok(Json(json!({"result":result})))
+}
+
 fn build_router(state: ApiState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -218,6 +250,11 @@ fn build_router(state: ApiState) -> Router {
         .route("/v1/query", axum::routing::post(execute_query))
         .route("/v1/databases/{database}/kv", get(tenant_list))
         .route("/v1/databases/{database}/kv/{key}", get(tenant_get).put(tenant_put).delete(tenant_delete))
+        .route("/v1/databases/{database}/tables", get(tenant_tables).post(tenant_create_table))
+        .route("/v1/databases/{database}/tables/{table}", get(tenant_get_table))
+        .route("/v1/databases/{database}/tables/{table}/rows", get(tenant_rows).post(tenant_insert_row))
+        .route("/v1/databases/{database}/tables/{table}/rows/{id}", put(tenant_update_row).delete(tenant_delete_row))
+        .route("/v1/databases/{database}/query", axum::routing::post(tenant_query))
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
         .with_state(state)
 }
@@ -328,6 +365,34 @@ mod tests {
         let body=read.into_body().collect().await.unwrap().to_bytes();
         let value:Value=serde_json::from_slice(&body).unwrap();
         assert_eq!(value["value"],"alpha");
+    }
+
+    #[tokio::test]
+    async fn tenant_table_rows_and_queries_are_isolated() {
+        let (app,_dir)=test_app();
+        let alpha=format!("Bearer {}","a".repeat(48));
+        let beta=format!("Bearer {}","b".repeat(48));
+        let create=app.clone().oneshot(Request::builder().method("POST").uri("/v1/databases/alpha/tables")
+            .header(header::AUTHORIZATION,&alpha).header(header::CONTENT_TYPE,"application/json")
+            .body(Body::from(r#"{"name":"users","columns":["name"]}"#)).unwrap()).await.unwrap();
+        assert_eq!(create.status(),StatusCode::CREATED);
+        let insert=app.clone().oneshot(Request::builder().method("POST").uri("/v1/databases/alpha/tables/users/rows")
+            .header(header::AUTHORIZATION,&alpha).header(header::CONTENT_TYPE,"application/json")
+            .body(Body::from(r#"{"name":"Sandeep"}"#)).unwrap()).await.unwrap();
+        assert_eq!(insert.status(),StatusCode::CREATED);
+        let query=app.clone().oneshot(Request::builder().method("POST").uri("/v1/databases/alpha/query")
+            .header(header::AUTHORIZATION,&alpha).header(header::CONTENT_TYPE,"application/json")
+            .body(Body::from(r#"{"statement":"SELECT * FROM users"}"#)).unwrap()).await.unwrap();
+        assert_eq!(query.status(),StatusCode::OK);
+        let denied=app.clone().oneshot(Request::builder().uri("/v1/databases/alpha/tables")
+            .header(header::AUTHORIZATION,&beta).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(denied.status(),StatusCode::UNAUTHORIZED);
+        let beta_tables=app.oneshot(Request::builder().uri("/v1/databases/beta/tables")
+            .header(header::AUTHORIZATION,&beta).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(beta_tables.status(),StatusCode::OK);
+        let body=beta_tables.into_body().collect().await.unwrap().to_bytes();
+        let tables:Value=serde_json::from_slice(&body).unwrap();
+        assert!(tables.as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
